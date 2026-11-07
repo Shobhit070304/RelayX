@@ -454,7 +454,7 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-2.5">
             <div className="hidden sm:flex items-center gap-2 text-xs font-mono text-neutral-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className={`w-1.5 h-1.5 rounded-full ${metaText.includes("Offline") ? "bg-rose-500" : "bg-emerald-400 animate-pulse"}`} />
               <span className="text-[11px]">{metaText}</span>
             </div>
 
@@ -536,7 +536,7 @@ export default function DashboardPage() {
             <div className="p-3 rounded-lg border border-neutral-800/80 bg-neutral-900/50 backdrop-blur-md">
               <div className="text-[9px] font-mono text-amber-500 uppercase tracking-wider">Avg Duration</div>
               <div className="font-tnr text-xl font-bold text-amber-300 mt-0.5">
-                {stats?.performance.avg_processing_time_seconds !== undefined
+                {stats?.performance.avg_processing_time_seconds != null
                   ? `${stats.performance.avg_processing_time_seconds}s`
                   : "0s"}
               </div>
