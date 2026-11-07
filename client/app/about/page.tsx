@@ -2,6 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
+import Image from "next/image";
 
 export default function AboutPage() {
   return (
@@ -16,7 +17,7 @@ export default function AboutPage() {
         <div className="max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Link href="/" className="flex items-center gap-2.5 group">
-              <img src="/logo.svg" alt="RelayX Logo" className="h-5 w-auto object-contain transition group-hover:scale-105" />
+              <Image src="/logo.svg" alt="RelayX Logo" width={20} height={20} className="h-5 w-auto object-contain transition group-hover:scale-105" />
               <span className="font-tnr text-base font-bold tracking-tight text-white">RelayX</span>
             </Link>
             <span className="text-neutral-700">/</span>

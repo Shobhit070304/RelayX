@@ -87,6 +87,7 @@ export async function listJobsHandler(req: Request, res: Response) {
         const limit = parseInt(req.query.limit as string, 10) || 10;
         const offset = parseInt(req.query.offset as string, 10) || 0;
         const status = typeof req.query.status === 'string' && req.query.status.trim() !== '' ? req.query.status.trim() : undefined;
+        const search = typeof req.query.search === 'string' && req.query.search.trim() !== '' ? req.query.search.trim() : undefined;
 
         if (status && !VALID_JOB_STATUSES.includes(status as typeof VALID_JOB_STATUSES[number])) {
             return res.status(400).json({
@@ -102,7 +103,7 @@ export async function listJobsHandler(req: Request, res: Response) {
             return res.status(400).json({ error: '"offset" must be a non-negative integer' });
         }
 
-        const { jobs, total } = await listJobs({ status, limit, offset });
+        const { jobs, total } = await listJobs({ status, search, limit, offset });
 
         return res.status(200).json({
             data: jobs,

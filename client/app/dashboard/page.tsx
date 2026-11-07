@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { relayApi, apiClient, StatsData, Job } from "@/lib/api";
+import Image from "next/image";
+import axios from "axios";
+import { relayApi, StatsData, Job } from "@/lib/api";
 
 // Default valid payloads matching registered handlers in server/src/workers/handlers/index.ts
 const DEFAULT_PAYLOADS: Record<string, string> = {
@@ -14,7 +16,7 @@ interface ResponseDetails {
   status: number;
   statusText: string;
   durationMs: number;
-  data: any;
+  data: unknown;
   isError: boolean;
 }
 
@@ -24,6 +26,20 @@ interface Toast {
   title: string;
   message: string;
   jobId?: string;
+}
+
+let toastCounter = 0;
+function createToastId(): string {
+  toastCounter += 1;
+  return `toast_${toastCounter}`;
+}
+
+function getCurrentTime(): number {
+  return typeof performance !== "undefined" ? performance.now() : 0;
+}
+
+function getElapsed(start: number): number {
+  return Math.round(getCurrentTime() - start);
 }
 
 export default function DashboardPage() {
@@ -57,13 +73,20 @@ export default function DashboardPage() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
 
-  const showToast = (type: "success" | "error" | "info", title: string, message: string, jobId?: string) => {
-    const toastObj: Toast = { id: Math.random().toString(), type, title, message, jobId };
+  // Job Inspector Modal State
+  const [inspectJobId, setInspectJobId] = useState<string | null>(null);
+  const [inspectedJob, setInspectedJob] = useState<Job | null>(null);
+  const [inspectLoading, setInspectLoading] = useState<boolean>(false);
+  const [copiedPayload, setCopiedPayload] = useState<boolean>(false);
+  const [copiedId, setCopiedId] = useState<boolean>(false);
+
+  const showToast = useCallback((type: "success" | "error" | "info", title: string, message: string, jobId?: string) => {
+    const toastObj: Toast = { id: createToastId(), type, title, message, jobId };
     setToast(toastObj);
     setTimeout(() => {
       setToast((current) => (current?.id === toastObj.id ? null : current));
     }, 5000);
-  };
+  }, []);
 
   const fmtTime = (iso?: string | null) => {
     if (!iso) return "—";
@@ -78,6 +101,7 @@ export default function DashboardPage() {
         relayApi.getStats(),
         relayApi.getJobs({
           status: activeStatus || undefined,
+          search: searchQuery.trim() || undefined,
           limit: pageSize,
           offset: (currentPage - 1) * pageSize,
         }),
@@ -89,17 +113,22 @@ export default function DashboardPage() {
       setMetaText(`Live Sync · ${new Date().toLocaleTimeString()}`);
       setLoading(false);
       setIsRefreshing(false);
-    } catch (err: any) {
+    } catch {
       setMetaText(`⚠ Backend Offline (http://localhost:5000)`);
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [activeStatus, currentPage, pageSize]);
+  }, [activeStatus, searchQuery, currentPage, pageSize]);
 
   useEffect(() => {
-    fetchDashboardData();
+    const timer = setTimeout(() => {
+      fetchDashboardData();
+    }, 0);
     const interval = setInterval(fetchDashboardData, 5000);
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
   }, [fetchDashboardData]);
 
   const handleManualRefresh = () => {
@@ -120,7 +149,7 @@ export default function DashboardPage() {
     e.preventDefault();
     setIsSubmitting(true);
     setFullResponse(null);
-    const startTime = Date.now();
+    const startTime = getCurrentTime();
 
     const finalType = selectedJobType;
 
@@ -158,12 +187,12 @@ export default function DashboardPage() {
     }
 
     // Validation 3: Parse Payload JSON & merge simulateFailure flag
-    let parsedPayload: Record<string, any> = {};
+    let parsedPayload: Record<string, unknown> = {};
     try {
       if (payloadJson.trim()) {
         parsedPayload = JSON.parse(payloadJson);
       }
-    } catch (err) {
+    } catch {
       const errMsg = "JSON Syntax Error: Invalid formatting in Payload JSON.";
       setFullResponse({
         status: 400,
@@ -183,7 +212,7 @@ export default function DashboardPage() {
 
     // Dispatch Request via Axios
     try {
-      const response = await apiClient.post("/api/jobs", {
+      const result = await relayApi.createJob({
         type: finalType,
         payload: parsedPayload,
         max_attempts: Number(maxAttempts),
@@ -193,15 +222,15 @@ export default function DashboardPage() {
         idempotency_key: idempotencyKey.trim() || undefined,
       });
 
-      const durationMs = Date.now() - startTime;
-      const createdJobId = response.data?.id;
-      const isReplay = response.headers["idempotent-replay"] === "true" || response.status === 200;
+      const durationMs = getElapsed(startTime);
+      const createdJob = result.job;
+      const isReplay = result.isDuplicate;
 
       setFullResponse({
-        status: response.status,
-        statusText: response.statusText || (isReplay ? "OK (Replay)" : "Created"),
+        status: isReplay ? 200 : 201,
+        statusText: isReplay ? "OK (Replay)" : "Created",
         durationMs,
-        data: response.data,
+        data: createdJob,
         isError: false,
       });
 
@@ -209,17 +238,29 @@ export default function DashboardPage() {
         "success",
         isReplay ? "♻️ Idempotent Replay" : "🚀 Job Enqueued Successfully",
         isReplay
-          ? `Returned existing job ${createdJobId?.slice(0, 8)}… (status: ${response.data?.status?.toUpperCase()}).`
+          ? `Returned existing job ${createdJob?.id?.slice(0, 8)}… (status: ${createdJob?.status?.toUpperCase()}).`
           : `Dispatched "${finalType}" to PostgreSQL queue with status PENDING.`,
-        createdJobId
+        createdJob?.id
       );
 
       fetchDashboardData();
-    } catch (err: any) {
-      const durationMs = Date.now() - startTime;
-      const status = err.response?.status || 500;
-      const statusText = err.response?.statusText || "Internal Server Error";
-      const data = err.response?.data || { error: err.message || "Network / Server Connection Failed" };
+    } catch (err: unknown) {
+      const durationMs = getElapsed(startTime);
+      let status = 500;
+      let statusText = "Internal Server Error";
+      let errorMsg = "Network / Server Connection Failed";
+      let data: unknown = { error: errorMsg };
+
+      if (axios.isAxiosError(err)) {
+        status = err.response?.status || 500;
+        statusText = err.response?.statusText || "Server Error";
+        data = err.response?.data || { error: err.message };
+        const responseData = err.response?.data as { error?: string; message?: string } | undefined;
+        errorMsg = responseData?.error || responseData?.message || err.message;
+      } else if (err instanceof Error) {
+        errorMsg = err.message;
+        data = { error: errorMsg };
+      }
 
       setFullResponse({
         status,
@@ -229,7 +270,7 @@ export default function DashboardPage() {
         isError: true,
       });
 
-      showToast("error", "Dispatch Failed", data.error || data.message || "Job request rejected");
+      showToast("error", "Dispatch Failed", errorMsg);
     } finally {
       setIsSubmitting(false);
     }
@@ -237,61 +278,61 @@ export default function DashboardPage() {
 
   // Retry Dead Letter Job
   const handleRetryDlq = async (id: string) => {
-    const startTime = Date.now();
+    const startTime = getCurrentTime();
     try {
-      const response = await apiClient.post(`/api/dead-letter/${id}/retry`);
-      const durationMs = Date.now() - startTime;
+      const job = await relayApi.retryDeadLetterJob(id);
+      const durationMs = getElapsed(startTime);
       setFullResponse({
-        status: response.status,
-        statusText: response.statusText || "OK",
+        status: 200,
+        statusText: "OK",
         durationMs,
-        data: response.data,
+        data: job,
         isError: false,
       });
 
       showToast("success", "🔄 Job Re-queued", `Job ${id.slice(0, 8)}… moved back to PENDING.`, id);
       fetchDashboardData();
-    } catch (err: any) {
-      const durationMs = Date.now() - startTime;
-      const data = err.response?.data || { error: err.message };
+    } catch (err: unknown) {
+      const durationMs = getElapsed(startTime);
+      const errorMsg = err instanceof Error ? err.message : "Failed to retry job";
       setFullResponse({
-        status: err.response?.status || 500,
+        status: 500,
         statusText: "Error",
         durationMs,
-        data,
+        data: { error: errorMsg },
         isError: true,
       });
-      showToast("error", "Retry Failed", data.error || "Failed to retry job");
+      showToast("error", "Retry Failed", errorMsg);
     }
   };
 
   // Discard Dead Letter Job
   const handleDiscardDlq = async (id: string) => {
-    const startTime = Date.now();
+    const startTime = getCurrentTime();
     try {
-      const response = await apiClient.delete(`/api/dead-letter/${id}`);
-      const durationMs = Date.now() - startTime;
+      await relayApi.discardDeadLetterJob(id);
+      const durationMs = getElapsed(startTime);
       setFullResponse({
-        status: response.status,
-        statusText: response.statusText || "OK",
+        status: 200,
+        statusText: "OK",
         durationMs,
-        data: response.data || { success: true, message: `Job ${id} deleted from DLQ` },
+        data: { success: true, message: `Job ${id} deleted from DLQ` },
         isError: false,
       });
 
       showToast("info", "🗑️ Job Discarded", `Job ${id.slice(0, 8)}… removed permanently.`);
       fetchDashboardData();
-    } catch (err: any) {
-      const durationMs = Date.now() - startTime;
-      const data = err.response?.data || { error: err.message };
+    } catch (err: unknown) {
+      const durationMs = getElapsed(startTime);
+      const errorMsg = err instanceof Error ? err.message : "Failed to discard job";
       setFullResponse({
-        status: err.response?.status || 500,
+        status: 500,
         statusText: "Error",
         durationMs,
-        data,
+        data: { error: errorMsg },
         isError: true,
       });
-      showToast("error", "Delete Failed", data.error || "Failed to discard job");
+      showToast("error", "Delete Failed", errorMsg);
     }
   };
 
@@ -302,15 +343,55 @@ export default function DashboardPage() {
     setTimeout(() => setCopiedResponse(false), 2000);
   };
 
-  // Filter jobs by search query
-  const filteredJobs = searchQuery.trim() === ""
-    ? jobs
-    : jobs.filter(
-        (j) =>
-          j.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          j.type.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (j.last_error && j.last_error.toLowerCase().includes(searchQuery.toLowerCase()))
-      );
+  const handleOpenInspect = async (id: string) => {
+    setInspectJobId(id);
+    setInspectLoading(true);
+    setCopiedPayload(false);
+    setCopiedId(false);
+    try {
+      const job = await relayApi.getJobById(id);
+      setInspectedJob(job);
+    } catch {
+      const fallback = jobs.find((j) => j.id === id);
+      setInspectedJob(fallback || null);
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const handleCloseInspect = () => {
+    setInspectJobId(null);
+    setInspectedJob(null);
+    setCopiedPayload(false);
+    setCopiedId(false);
+  };
+
+  const copyInspectedPayload = () => {
+    if (!inspectedJob?.payload) return;
+    navigator.clipboard.writeText(JSON.stringify(inspectedJob.payload, null, 2));
+    setCopiedPayload(true);
+    setTimeout(() => setCopiedPayload(false), 2000);
+  };
+
+  const copyInspectedId = () => {
+    if (!inspectedJob?.id) return;
+    navigator.clipboard.writeText(inspectedJob.id);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 2000);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && inspectJobId) {
+        handleCloseInspect();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectJobId]);
+
+  // Jobs are filtered and searched on the server across the whole database
+  const filteredJobs = jobs;
 
   return (
     <div className="relative min-h-screen bg-neutral-950 text-neutral-200 overflow-x-hidden font-sans selection:bg-amber-900/40 selection:text-white">
@@ -343,7 +424,11 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between pt-1 border-t border-neutral-800 text-[10px] font-mono">
               <span className="text-neutral-400">ID: <code className="text-amber-400 font-bold">{toast.jobId.slice(0, 8)}…</code></span>
               <button
-                onClick={() => setSearchQuery(toast.jobId || "")}
+                onClick={() => {
+                  setActiveStatus("");
+                  setSearchQuery(toast.jobId || "");
+                  setCurrentPage(1);
+                }}
                 className="text-amber-400 hover:underline font-bold"
               >
                 Find in Explorer →
@@ -358,7 +443,7 @@ export default function DashboardPage() {
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Link href="/" className="flex items-center gap-2.5 group">
-              <img src="/logo.svg" alt="RelayX Logo" className="h-5 w-auto object-contain transition group-hover:scale-105" />
+              <Image src="/logo.svg" alt="RelayX Logo" width={20} height={20} className="h-5 w-auto object-contain transition group-hover:scale-105" />
               <span className="font-tnr text-base font-bold tracking-tight text-white">RelayX</span>
             </Link>
             <span className="text-neutral-700">/</span>
@@ -712,7 +797,10 @@ export default function DashboardPage() {
                   type="text"
                   placeholder="Filter UUID / type..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   className="w-full px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -767,7 +855,11 @@ export default function DashboardPage() {
                               isToastTarget ? "bg-amber-950/30 border-l-2 border-l-amber-500" : "hover:bg-neutral-900/60"
                             }`}
                           >
-                            <td className="p-2.5 font-bold text-neutral-200" title={j.id}>
+                            <td
+                              className="p-2.5 font-bold text-neutral-200 cursor-pointer hover:text-amber-400 transition"
+                              title="Click to inspect job"
+                              onClick={() => handleOpenInspect(j.id)}
+                            >
                               {j.id.slice(0, 8)}…
                             </td>
                             <td className="p-2.5 text-neutral-300 font-mono text-[11px]">{j.type}</td>
@@ -795,26 +887,33 @@ export default function DashboardPage() {
                             </td>
                             <td className="p-2.5 text-neutral-400 text-[10px]">{fmtTime(j.created_at)}</td>
                             <td className="p-2.5 text-right">
-                              {j.status === "dead_letter" ? (
-                                <div className="flex items-center justify-end gap-1">
-                                  <button
-                                    onClick={() => handleRetryDlq(j.id)}
-                                    className="px-2 py-0.5 text-[9px] rounded bg-purple-950 hover:bg-purple-900 border border-purple-800 text-purple-300 transition"
-                                    title="Re-queue to Pending"
-                                  >
-                                    Retry
-                                  </button>
-                                  <button
-                                    onClick={() => handleDiscardDlq(j.id)}
-                                    className="px-2 py-0.5 text-[9px] rounded bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 transition"
-                                    title="Delete from DLQ"
-                                  >
-                                    Delete
-                                  </button>
-                                </div>
-                              ) : (
-                                <span className="text-[10px] text-neutral-600">—</span>
-                              )}
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  onClick={() => handleOpenInspect(j.id)}
+                                  className="px-2 py-0.5 text-[9px] rounded bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-neutral-300 transition"
+                                  title="Inspect full payload and error stack trace"
+                                >
+                                  Inspect
+                                </button>
+                                {j.status === "dead_letter" && (
+                                  <>
+                                    <button
+                                      onClick={() => handleRetryDlq(j.id)}
+                                      className="px-2 py-0.5 text-[9px] rounded bg-purple-950 hover:bg-purple-900 border border-purple-800 text-purple-300 transition"
+                                      title="Re-queue to Pending"
+                                    >
+                                      Retry
+                                    </button>
+                                    <button
+                                      onClick={() => handleDiscardDlq(j.id)}
+                                      className="px-2 py-0.5 text-[9px] rounded bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 transition"
+                                      title="Delete from DLQ"
+                                    >
+                                      Delete
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -900,6 +999,198 @@ export default function DashboardPage() {
         </div>
 
       </main>
+
+      {/* ── Job Inspector Modal ───────────────────────────────────────────── */}
+      {inspectJobId && (
+        <div
+          onClick={handleCloseInspect}
+          className="fixed inset-0 z-100 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+        >
+          <div
+            className="relative w-full max-w-2xl max-h-[85vh] flex flex-col rounded-xl border border-neutral-800 bg-neutral-900 shadow-2xl font-mono text-xs overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-800 bg-neutral-950/80">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950/80 border border-amber-800 text-amber-300 font-bold uppercase tracking-wider">
+                  🔍 Job Inspector
+                </span>
+                <span className="text-neutral-500">•</span>
+                <span className="text-white font-bold text-xs truncate max-w-xs sm:max-w-md">
+                  {inspectJobId}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={copyInspectedId}
+                  className="px-2 py-0.5 text-[10px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 transition"
+                  title="Copy full UUID"
+                >
+                  {copiedId ? "Copied ID!" : "Copy UUID"}
+                </button>
+                <button
+                  onClick={handleCloseInspect}
+                  className="w-6 h-6 flex items-center justify-center rounded-md bg-neutral-800 hover:bg-neutral-700 text-neutral-400 hover:text-white transition font-bold"
+                  title="Close (Esc)"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 overflow-y-auto space-y-4">
+              {inspectLoading ? (
+                <div className="py-12 text-center text-neutral-500 font-sans text-xs">
+                  Loading complete job telemetry from PostgreSQL...
+                </div>
+              ) : inspectedJob ? (
+                <>
+                  {/* Status & Key Attributes */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+                    <div className="p-2.5 rounded-lg bg-neutral-950 border border-neutral-800">
+                      <div className="text-neutral-500 uppercase tracking-wider text-[8px]">Status</div>
+                      <div className="font-bold uppercase mt-0.5 text-xs">
+                        <span className={
+                          inspectedJob.status === "completed"
+                            ? "text-emerald-400"
+                            : inspectedJob.status === "processing"
+                            ? "text-sky-400 animate-pulse"
+                            : inspectedJob.status === "dead_letter"
+                            ? "text-rose-400"
+                            : "text-amber-400"
+                        }>
+                          {inspectedJob.status.replace("_", " ")}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-neutral-950 border border-neutral-800">
+                      <div className="text-neutral-500 uppercase tracking-wider text-[8px]">Type</div>
+                      <div className="text-neutral-200 font-bold mt-0.5 truncate text-[11px]">{inspectedJob.type}</div>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-neutral-950 border border-neutral-800">
+                      <div className="text-neutral-500 uppercase tracking-wider text-[8px]">Priority</div>
+                      <div className="text-amber-300 font-bold mt-0.5 text-[11px]">{inspectedJob.priority ?? 0}</div>
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-neutral-950 border border-neutral-800">
+                      <div className="text-neutral-500 uppercase tracking-wider text-[8px]">Attempts</div>
+                      <div className="text-neutral-300 font-bold mt-0.5 text-[11px]">{inspectedJob.attempts} / {inspectedJob.max_attempts}</div>
+                    </div>
+                  </div>
+
+                  {/* Timestamps */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[10px]">
+                    <div className="p-2 rounded bg-neutral-950/80 border border-neutral-800">
+                      <span className="text-neutral-500 block text-[8px]">Created At:</span>
+                      <span className="text-neutral-300">{fmtTime(inspectedJob.created_at)}</span>
+                    </div>
+                    <div className="p-2 rounded bg-neutral-950/80 border border-neutral-800">
+                      <span className="text-neutral-500 block text-[8px]">Available At:</span>
+                      <span className="text-neutral-300">{fmtTime(inspectedJob.available_at)}</span>
+                    </div>
+                    <div className="p-2 rounded bg-neutral-950/80 border border-neutral-800">
+                      <span className="text-neutral-500 block text-[8px]">Started At:</span>
+                      <span className="text-neutral-300">{inspectedJob.started_at ? fmtTime(inspectedJob.started_at) : "Not started"}</span>
+                    </div>
+                    {inspectedJob.dead_lettered_at && (
+                      <div className="p-2 rounded bg-rose-950/30 border border-rose-800 col-span-2 sm:col-span-3">
+                        <span className="text-rose-400 block text-[8px]">Dead Lettered At:</span>
+                        <span className="text-rose-200">{fmtTime(inspectedJob.dead_lettered_at)}</span>
+                      </div>
+                    )}
+                    {inspectedJob.idempotency_key && (
+                      <div className="p-2 rounded bg-neutral-950/80 border border-neutral-800 col-span-2 sm:col-span-3">
+                        <span className="text-neutral-500 block text-[8px]">Idempotency Key:</span>
+                        <code className="text-purple-300 text-[10px]">{inspectedJob.idempotency_key}</code>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Error Box if last_error exists */}
+                  {inspectedJob.last_error && (
+                    <div className="p-3 rounded-lg bg-rose-950/20 border border-rose-800/80 text-rose-300 space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-rose-400">
+                        <span>⚠️ Execution Error Trace</span>
+                        <span className="text-[9px]">Attempts: {inspectedJob.attempts}/{inspectedJob.max_attempts}</span>
+                      </div>
+                      <pre className="text-[10px] whitespace-pre-wrap break-all font-mono leading-relaxed bg-black/40 p-2 rounded border border-rose-900/50">
+                        <code>{inspectedJob.last_error}</code>
+                      </pre>
+                    </div>
+                  )}
+
+                  {/* JSON Payload Box */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-neutral-400 uppercase tracking-wider font-bold">
+                        Payload (JSONB)
+                      </span>
+                      <button
+                        onClick={copyInspectedPayload}
+                        className="px-2 py-0.5 text-[9px] rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 transition"
+                      >
+                        {copiedPayload ? "Copied!" : "Copy Payload"}
+                      </button>
+                    </div>
+                    <div className="p-3 rounded-lg bg-neutral-950 border border-neutral-800 max-h-48 overflow-y-auto">
+                      <pre className="text-emerald-400 text-[10px] font-mono leading-relaxed">
+                        <code>{JSON.stringify(inspectedJob.payload, null, 2)}</code>
+                      </pre>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="py-8 text-center text-neutral-500 text-xs">
+                  Job not found in database.
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-between px-4 py-3 border-t border-neutral-800 bg-neutral-950/80">
+              <span className="text-[9px] text-neutral-500">
+                Press ESC or click outside to close
+              </span>
+              <div className="flex items-center gap-2">
+                {inspectedJob?.status === "dead_letter" && (
+                  <>
+                    <button
+                      onClick={() => {
+                        handleRetryDlq(inspectedJob.id);
+                        handleCloseInspect();
+                      }}
+                      className="px-3 py-1 text-xs rounded bg-purple-950 hover:bg-purple-900 border border-purple-800 text-purple-300 transition"
+                    >
+                      Retry Job
+                    </button>
+                    <button
+                      onClick={() => {
+                        handleDiscardDlq(inspectedJob.id);
+                        handleCloseInspect();
+                      }}
+                      className="px-3 py-1 text-xs rounded bg-rose-950 hover:bg-rose-900 border border-rose-800 text-rose-300 transition"
+                    >
+                      Delete Job
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={handleCloseInspect}
+                  className="px-3 py-1 text-xs rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 transition"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notification */}
     </div>
   );
 }

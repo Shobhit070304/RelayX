@@ -5,6 +5,7 @@
 # 1. Dependencies
 node_modules/
 client/node_modules/
+server/node_modules/
 /.pnp
 .pnp.*
 .yarn/*
@@ -15,6 +16,7 @@ client/node_modules/
 
 # 2. Build & Next.js Output
 dist/
+server/dist/
 build/
 .next/
 client/.next/
@@ -35,20 +37,31 @@ client/.env.local
 client/.env.development.local
 client/.env.test.local
 client/.env.production.local
+server/.env
+server/.env*.local
+server/.env.local
+server/.env.development.local
+server/.env.test.local
+server/.env.production.local
 !.env.example
 !client/.env.example
+!server/.env.example
 
-# 4. Debug & Log Files
+# 4. Storage & Local DB Volumes
+postgres_data/
+
+# 5. Debug & Log Files
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# 5. OS & IDE Metadata
+# 6. OS & IDE Metadata
 .DS_Store
 Thumbs.db
 *.pem
 .vercel
 *.tsbuildinfo
 next-env.d.ts
+.antigravity/

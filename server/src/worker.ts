@@ -15,6 +15,19 @@ import { pool } from './config/db';
 const CONCURRENCY_LIMIT = env.WORKER_CONCURRENCY;
 const SAFETY_POLL_INTERVAL_MS = env.POLL_INTERVAL_MS;
 const REAPER_INTERVAL_MS = 5 * 60 * 1000; // every 5 minutes
+const JOB_TIMEOUT_MS = env.JOB_TIMEOUT_MS;
+
+function executeWithTimeout<T>(promise: Promise<T>, timeoutMs: number, jobId: string): Promise<T> {
+    let timeoutId: NodeJS.Timeout;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => {
+            reject(new Error(`Job ${jobId} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        clearTimeout(timeoutId);
+    });
+}
 
 // ── State ────────────────────────────────────────────────────────────────────
 // A Set of active job IDs for currently running jobs.
@@ -70,7 +83,7 @@ async function processJob(): Promise<void> {
                 return;
             }
 
-            await handler(job);
+            await executeWithTimeout(handler(job), JOB_TIMEOUT_MS, job.id);
             await markJobCompleted(job.id);
             console.log(`[worker] Job ${job.id} completed priority: ${job.priority} | active: ${activeJobs.size - 1}/${CONCURRENCY_LIMIT}`);
         } catch (err) {
@@ -183,6 +196,11 @@ async function shutdown(signal: string): Promise<void> {
 // for receiving NOTIFY signals. This client must NOT be released back to the
 // pool (that would drop the LISTEN registration).
 async function startListener(): Promise<void> {
+    if (env.DATABASE_URL.includes('-pooler.') || env.DATABASE_URL.includes('pool_mode=')) {
+        console.log('[worker] Transaction pooler detected in DATABASE_URL. PostgreSQL LISTEN is bypassed; relying on safety polling.');
+        return;
+    }
+
     try {
         listenerClient = await pool.connect();
         await listenerClient.query('LISTEN NEW_JOBS');
@@ -206,6 +224,16 @@ async function startListener(): Promise<void> {
             }
         });
     } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        if (errMsg.toLowerCase().includes('transaction pooling') || errMsg.toLowerCase().includes('not supported')) {
+            console.log('[worker] Notice: LISTEN not supported by current database proxy/pooler. Falling back to safety polling.');
+            if (listenerClient) {
+                try { listenerClient.release(true); } catch (_) {}
+                listenerClient = null;
+            }
+            return;
+        }
+
         console.error('[worker] Failed to start listener — will retry in 5s:', error);
         if (listenerClient) {
             try {

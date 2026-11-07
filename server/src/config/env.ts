@@ -9,6 +9,7 @@ export const env = {
     CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:3000',
     WORKER_CONCURRENCY: Number(process.env.WORKER_CONCURRENCY) || 5,
     POLL_INTERVAL_MS: Number(process.env.POLL_INTERVAL_MS) || 2000,
+    JOB_TIMEOUT_MS: Number(process.env.JOB_TIMEOUT_MS) || 60000,
 };
 
 export function validateEnv() {

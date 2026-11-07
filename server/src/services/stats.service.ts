@@ -67,7 +67,7 @@ export async function getJobStats(): Promise<JobStats> {
             total_terminal: string;
         }>(
             `SELECT
-        AVG(EXTRACT(EPOCH FROM (updated_at - started_at))) AS avg_seconds,
+        AVG(EXTRACT(EPOCH FROM (updated_at - started_at))) FILTER (WHERE status = 'completed') AS avg_seconds,
         COUNT(*) FILTER (WHERE status = 'completed')        AS total_completed,
         COUNT(*) FILTER (WHERE status IN ('completed', 'dead_letter')) AS total_terminal
        FROM jobs

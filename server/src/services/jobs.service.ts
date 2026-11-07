@@ -104,6 +104,7 @@ export async function handleJobFailure(job: Job, error: Error): Promise<void> {
     await pool.query(
         `UPDATE jobs
      SET status = 'pending', attempts = $1, last_error = $2,
+         started_at = null,
          available_at = now() + ($3 * interval '1 millisecond'),
          updated_at = now()
      WHERE id = $4`,
@@ -156,6 +157,8 @@ export async function retryDeadLetterJob(id: string): Promise<Job | null> {
      SET status = 'pending',
          attempts = 0,
          last_error = null,
+         dead_lettered_at = null,
+         started_at = null,
          available_at = now(),
          updated_at = now()
      WHERE id = $1 AND status = 'dead_letter'
@@ -181,6 +184,7 @@ export async function discardDeadLetterJob(id: string): Promise<boolean> {
 // --- Jobs List + Search ---
 export interface ListJobsOptions {
     status?: string;
+    search?: string;
     limit?: number;
     offset?: number;
 }
@@ -196,6 +200,11 @@ export async function listJobs(options: ListJobsOptions = {}): Promise<{ jobs: J
     if (options.status) {
         filterParams.push(options.status);
         conditions.push(`status = $${filterParams.length}`);
+    }
+
+    if (options.search) {
+        filterParams.push(`%${options.search}%`);
+        conditions.push(`(id::text ILIKE $${filterParams.length} OR type ILIKE $${filterParams.length} OR last_error ILIKE $${filterParams.length})`);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -250,6 +259,7 @@ export async function cleanOrphanedJobs(): Promise<number> {
                           ELSE 'Worker crashed or was killed during execution. Job reset by reaper.'
                         END,
            started_at = NULL,
+           available_at = now(),
            updated_at = now()
          WHERE status = 'processing'
            AND updated_at < now() - ($1 * interval '1 minute')

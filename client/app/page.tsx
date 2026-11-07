@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 
 // --- Types for Interactive Simulator ---
 type JobStatus = "pending" | "processing" | "completed" | "dead_letter";
@@ -14,6 +15,16 @@ interface SimJob {
   attempts: number;
   maxAttempts: number;
   time: string;
+}
+
+let simCounter = 1000;
+function generateSimId(): string {
+  simCounter += 1;
+  return `job_${simCounter.toString(36)}`;
+}
+
+function getSimTimestamp(): string {
+  return new Date().toLocaleTimeString("en-US", { hour12: false });
 }
 
 export default function LandingPage() {
@@ -36,8 +47,8 @@ export default function LandingPage() {
   ]);
 
   const handleAddJob = (type: string) => {
-    const newId = `job_${Math.random().toString(36).substring(2, 7)}`;
-    const now = new Date().toLocaleTimeString("en-US", { hour12: false });
+    const newId = generateSimId();
+    const now = getSimTimestamp();
     const newJob: SimJob = {
       id: newId,
       type,
@@ -55,7 +66,7 @@ export default function LandingPage() {
     const pendingJob = jobs.find((j) => j.status === "pending");
     if (!pendingJob) return;
 
-    const now = new Date().toLocaleTimeString("en-US", { hour12: false });
+    const now = getSimTimestamp();
     setJobs((prev) =>
       prev.map((j) => (j.id === pendingJob.id ? { ...j, status: "processing", attempts: j.attempts + 1 } : j))
     );
@@ -65,7 +76,7 @@ export default function LandingPage() {
     ]);
 
     setTimeout(() => {
-      const finishNow = new Date().toLocaleTimeString("en-US", { hour12: false });
+      const finishNow = getSimTimestamp();
       setJobs((prev) =>
         prev.map((j) => (j.id === pendingJob.id ? { ...j, status: "completed" } : j))
       );
@@ -77,7 +88,7 @@ export default function LandingPage() {
   };
 
   const handleSimulateFailure = () => {
-    const now = new Date().toLocaleTimeString("en-US", { hour12: false });
+    const now = getSimTimestamp();
     const target = jobs.find((j) => j.status !== "completed" && j.status !== "dead_letter");
     if (!target) return;
 
@@ -99,7 +110,7 @@ export default function LandingPage() {
     const dlqJob = jobs.find((j) => j.status === "dead_letter");
     if (!dlqJob) return;
 
-    const now = new Date().toLocaleTimeString("en-US", { hour12: false });
+    const now = getSimTimestamp();
     setJobs((prev) =>
       prev.map((j) => (j.id === dlqJob.id ? { ...j, status: "pending", attempts: 0 } : j))
     );
@@ -121,7 +132,7 @@ export default function LandingPage() {
         <div className="max-w-6xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Link href="/" className="flex items-center gap-2.5 group">
-              <img src="/logo.svg" alt="RelayX Logo" className="h-5 w-auto object-contain transition group-hover:scale-105" />
+              <Image src="/logo.svg" alt="RelayX Logo" width={20} height={20} className="h-5 w-auto object-contain transition group-hover:scale-105" />
               <span className="font-tnr text-base font-bold tracking-tight text-white">RelayX</span>
             </Link>
             <span className="text-neutral-700">|</span>
@@ -418,9 +429,11 @@ export default function LandingPage() {
             {/* Right 50%: Compact Diagram Frame */}
             <div className="lg:col-span-6 rounded-xl border border-neutral-800 bg-neutral-900/50 backdrop-blur-md p-2.5 shadow-xl">
               <div className="relative w-full rounded-lg overflow-hidden border border-neutral-800 bg-neutral-950 aspect-video shadow-inner">
-                <img
+                <Image
                   src="/lifecycle.jpg"
                   alt="RelayX State Machine Lifecycle Diagram"
+                  width={800}
+                  height={450}
                   className="w-full h-full object-contain"
                 />
               </div>
@@ -548,9 +561,11 @@ export default function LandingPage() {
           {/* Diagram Glass Card */}
           <div className="rounded-xl border border-neutral-800/90 bg-neutral-900/40 backdrop-blur-md p-3.5 sm:p-4 shadow-xl space-y-3">
             <div className="relative w-full rounded-lg overflow-hidden border border-neutral-800 bg-neutral-950 aspect-video shadow-inner">
-              <img
+              <Image
                 src="/architecture.jpg"
                 alt="RelayX High Level Architecture Diagram"
+                width={800}
+                height={450}
                 className="w-full h-full object-contain"
               />
             </div>
@@ -637,7 +652,7 @@ export default function LandingPage() {
         <footer className="w-full max-w-5xl mx-auto pt-8 border-t border-neutral-900 text-xs font-mono text-neutral-500">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <img src="/logo.svg" alt="RelayX" className="h-4 w-auto object-contain" />
+              <Image src="/logo.svg" alt="RelayX" width={16} height={16} className="h-4 w-auto object-contain" />
               <span className="font-tnr text-white font-bold text-sm">RelayX</span>
               <span>•</span>
               <span className="text-neutral-400 text-xs">PostgreSQL Distributed Queue Engine</span>

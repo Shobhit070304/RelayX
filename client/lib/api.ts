@@ -107,9 +107,9 @@ export const relayApi = {
   },
 
   /**
-   * Fetch list of jobs with optional status filter & pagination
+   * Fetch list of jobs with optional status filter, search query & pagination
    */
-  async getJobs(params?: { status?: string; limit?: number; offset?: number }): Promise<{ jobs: Job[]; total: number; has_more: boolean; limit: number; offset: number }> {
+  async getJobs(params?: { status?: string; search?: string; limit?: number; offset?: number }): Promise<{ jobs: Job[]; total: number; has_more: boolean; limit: number; offset: number }> {
     const response = await apiClient.get<PaginatedResponse<Job>>("/api/jobs", { params });
     const { data, pagination } = response.data;
     return {
