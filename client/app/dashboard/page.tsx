@@ -3,7 +3,16 @@
 import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import Navbar from "@/components/Navbar";
-import { relayApi, StatsData, Job, JobStatus, JobStreamEvent, getEventsStreamUrl } from "@/lib/api";
+import {
+  relayApi,
+  StatsData,
+  Job,
+  JobStatus,
+  JobStreamEvent,
+  getEventsStreamUrl,
+  RecurringJobInfo,
+  RateLimitConfig,
+} from "@/lib/api";
 
 // Default valid payloads matching registered handlers in server/src/workers/handlers/index.ts
 const DEFAULT_PAYLOADS: Record<string, string> = {
@@ -67,6 +76,9 @@ export default function DashboardPage() {
   const [delaySeconds, setDelaySeconds] = useState<string>("");
   const [runAt, setRunAt] = useState<string>("");
   const [idempotencyKey, setIdempotencyKey] = useState<string>("");
+  const [cronSchedule, setCronSchedule] = useState<string>("");
+  const [recurringJobs, setRecurringJobs] = useState<RecurringJobInfo[]>([]);
+  const [rateLimits, setRateLimits] = useState<Record<string, RateLimitConfig>>({});
 
   // Response Details State
   const [fullResponse, setFullResponse] = useState<ResponseDetails | null>(null);
@@ -97,7 +109,7 @@ export default function DashboardPage() {
   // Fetch Dashboard Stats & Jobs using API Service
   const fetchDashboardData = useCallback(async () => {
     try {
-      const [statsData, jobsData] = await Promise.all([
+      const [statsData, jobsData, recurringData, limitsData] = await Promise.all([
         relayApi.getStats(),
         relayApi.getJobs({
           status: activeStatus || undefined,
@@ -105,11 +117,15 @@ export default function DashboardPage() {
           limit: pageSize,
           offset: (currentPage - 1) * pageSize,
         }),
+        relayApi.getRecurringJobs().catch(() => []),
+        relayApi.getRateLimits().catch(() => ({})),
       ]);
 
       setStats(statsData);
       setJobs(jobsData.jobs);
       setTotalJobs(jobsData.total);
+      setRecurringJobs(recurringData);
+      setRateLimits(limitsData);
       setMetaText(`Live Sync · ${new Date().toLocaleTimeString()}`);
       setLoading(false);
       setIsRefreshing(false);
@@ -306,15 +322,17 @@ export default function DashboardPage() {
         delay_seconds: delayNum,
         run_at: runAtStr,
         idempotency_key: idempotencyKey.trim() || undefined,
+        cron: cronSchedule.trim() || undefined,
       });
 
       const durationMs = getElapsed(startTime);
       const createdJob = result.job;
       const isReplay = result.isDuplicate;
+      const isCron = Boolean(cronSchedule.trim());
 
       setFullResponse({
         status: isReplay ? 200 : 201,
-        statusText: isReplay ? "OK (Replay)" : "Created",
+        statusText: isReplay ? "OK (Replay)" : isCron ? "Scheduled" : "Created",
         durationMs,
         data: createdJob,
         isError: false,
@@ -322,9 +340,15 @@ export default function DashboardPage() {
 
       showToast(
         "success",
-        isReplay ? "♻️ Idempotent Replay" : "🚀 Job Enqueued Successfully",
+        isReplay
+          ? "♻️ Idempotent Replay"
+          : isCron
+          ? "⏰ Recurring Cron Job Scheduled"
+          : "🚀 Job Enqueued Successfully",
         isReplay
           ? `Returned existing job ${createdJob?.id?.slice(0, 8)}… (status: ${createdJob?.status?.toUpperCase()}).`
+          : isCron
+          ? `Scheduler registered: "${finalType}" will trigger on Cron (${cronSchedule}).`
           : `Dispatched "${finalType}" to BullMQ queue with status PENDING.`,
         createdJob?.id
       );
@@ -419,6 +443,18 @@ export default function DashboardPage() {
         isError: true,
       });
       showToast("error", "Delete Failed", errorMsg);
+    }
+  };
+
+  // Remove Recurring Cron Scheduler
+  const handleRemoveRecurring = async (key: string) => {
+    try {
+      await relayApi.removeRecurringJob(key);
+      showToast("info", "⏰ Cron Cancelled", "Job scheduler unscheduled from Redis.");
+      fetchDashboardData();
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : "Failed to cancel scheduler";
+      showToast("error", "Cancel Failed", errorMsg);
     }
   };
 
@@ -943,7 +979,7 @@ export default function DashboardPage() {
               <form onSubmit={handleEnqueueJob} className="space-y-3 text-xs font-mono">
                 
                 {/* Job Type Selector */}
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <label className="text-[10px] text-neutral-300 block font-bold">
                     Job Type <span className="text-rose-400">*</span>
                   </label>
@@ -955,6 +991,17 @@ export default function DashboardPage() {
                     <option value="send_email">send_email (Handler registered)</option>
                     <option value="resize_image">resize_image (Handler registered)</option>
                   </select>
+
+                  {/* Token-Bucket Rate Limiter Policy Badge */}
+                  {rateLimits[selectedJobType] && (
+                    <div className="flex items-center justify-between text-[10px] text-zinc-400 bg-zinc-950 px-2 py-1 rounded border border-zinc-800">
+                      <span className="flex items-center gap-1.5 text-zinc-300 font-mono">
+                        <span className="text-amber-400">⚡ Token Bucket:</span>
+                        <span>{rateLimits[selectedJobType].max} req / {rateLimits[selectedJobType].windowSeconds}s</span>
+                      </span>
+                      <span className="text-[9px] text-zinc-500 font-mono">Redis sliding limiter</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Priority & Max Attempts */}
@@ -987,8 +1034,8 @@ export default function DashboardPage() {
                 </div>
 
                 {/* Delay & Schedule */}
-                <div className="space-y-1.5 pt-1 border-t border-neutral-800/80">
-                  <div className="text-[9px] text-neutral-400">Scheduling (Optional — Choose One)</div>
+                <div className="space-y-2 pt-1 border-t border-neutral-800/80">
+                  <div className="text-[9px] text-neutral-400 font-bold">Scheduling &amp; Timers (Optional)</div>
                   
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-0.5">
@@ -1012,6 +1059,42 @@ export default function DashboardPage() {
                         className="w-full px-2 py-1 rounded-md bg-neutral-950 border border-neutral-800 text-white focus:outline-none focus:border-amber-500 text-[10px]"
                       />
                     </div>
+                  </div>
+
+                  {/* Recurring Cron Schedule */}
+                  <div className="space-y-1 pt-1 border-t border-neutral-800/60">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[9px] text-neutral-400 font-bold">Recurring Cron Schedule</label>
+                      <span className="text-[8px] text-sky-400 font-mono">BullMQ Redis ZSET</span>
+                    </div>
+                    <div className="flex gap-1.5 pb-1 flex-wrap">
+                      {[
+                        { label: "Off", val: "" },
+                        { label: "Every 1m", val: "*/1 * * * *" },
+                        { label: "Every 5m", val: "*/5 * * * *" },
+                        { label: "Hourly", val: "0 * * * *" },
+                      ].map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          onClick={() => setCronSchedule(chip.val)}
+                          className={`px-2 py-0.5 rounded text-[9px] font-mono border transition ${
+                            cronSchedule === chip.val
+                              ? "bg-sky-950/80 border-sky-600 text-sky-300 font-bold"
+                              : "bg-neutral-900 border-neutral-800 text-neutral-400 hover:text-neutral-200"
+                          }`}
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={cronSchedule}
+                      onChange={(e) => setCronSchedule(e.target.value)}
+                      placeholder="e.g. */5 * * * * (standard 5-part cron)"
+                      className="w-full px-2.5 py-1 rounded-md bg-neutral-950 border border-neutral-800 text-white focus:outline-none focus:border-amber-500 text-xs font-mono"
+                    />
                   </div>
                 </div>
 
@@ -1113,6 +1196,41 @@ export default function DashboardPage() {
           ══════════════════════════════════════════════════════════════════ */}
           <section className="lg:col-span-7 space-y-3">
             
+            {/* Active Recurring Schedulers (BullMQ + Redis ZSET) */}
+            {recurringJobs.length > 0 && (
+              <div className="p-3 rounded-xl border border-sky-900/60 bg-sky-950/20 backdrop-blur-md space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sky-400 font-mono font-bold">⏰ Active Recurring Schedulers ({recurringJobs.length})</span>
+                    <span className="text-[10px] text-sky-500 font-mono hidden sm:inline">BullMQ Redis ZSET</span>
+                  </div>
+                  <span className="text-[10px] text-zinc-400">Time-shifted execution</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                  {recurringJobs.map((r) => (
+                    <div key={r.key} className="flex items-center justify-between p-2 rounded bg-zinc-950/80 border border-sky-900/40 text-zinc-300">
+                      <div className="space-y-0.5 truncate pr-2">
+                        <div className="flex items-center gap-1.5 font-bold text-white">
+                          <span>{r.name}</span>
+                          <span className="text-sky-400 text-[10px] px-1.5 py-0.2 rounded bg-sky-950 border border-sky-800">{r.pattern}</span>
+                        </div>
+                        <div className="text-[9px] text-zinc-400 truncate">
+                          Next: {r.next ? new Date(r.next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'calculating...'}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleRemoveRecurring(r.key)}
+                        title="Unschedule recurring task"
+                        className="px-2 py-1 rounded bg-rose-950/60 border border-rose-800 text-rose-300 hover:bg-rose-900 text-[10px] transition shrink-0"
+                      >
+                        ✕ Stop
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Filter Pills & Search Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-1 flex-wrap text-xs font-mono">

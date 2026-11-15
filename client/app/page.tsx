@@ -334,25 +334,25 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Push-Based Claiming</h3>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Push Claiming</h3>
                 <span className="text-[10px] font-mono text-zinc-500">&lt; 1ms Latency</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Zero database polling. Workers connect over Redis TCP sockets using atomic Lua scripts, eliminating disk I/O bottlenecks during task dispatch.
+                Zero database polling. Workers connect over Redis TCP sockets using atomic Lua scripts, eliminating disk I/O bottlenecks.
               </p>
             </div>
 
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Priority Scheduling</h3>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Priority Queues</h3>
                 <span className="text-[10px] font-mono text-zinc-500">0 - 100</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Jobs with higher priority numbers are ordered higher in Redis Sorted Sets and claimed first by workers, ensuring critical payments bypass bulk jobs.
+                Jobs with higher priority numbers are ordered higher in Redis Sorted Sets and claimed first by workers.
               </p>
             </div>
 
@@ -362,17 +362,17 @@ export default function LandingPage() {
                 <span className="text-[10px] font-mono text-zinc-500">2^a × 1000ms</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Failed jobs retry with increasing exponential intervals plus jitter. This prevents thundering herds from overwhelming downstream third-party APIs.
+                Failed jobs retry with increasing exponential intervals plus jitter, preventing thundering herds against 3rd-party APIs.
               </p>
             </div>
 
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Dead Letter Queue (DLQ)</h3>
-                <span className="text-[10px] font-mono text-zinc-500">Fault Quarantine</span>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Dead Letter Queue</h3>
+                <span className="text-[10px] font-mono text-zinc-500">Fault Isolation</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Exhausted jobs are quarantined to the DLQ with full stack traces in PostgreSQL for inspection, with 1-click retry or discard.
+                Exhausted jobs are quarantined to the DLQ with full stack traces in PostgreSQL for inspection with 1-click retry.
               </p>
             </div>
 
@@ -393,6 +393,26 @@ export default function LandingPage() {
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
                 Server-Sent Events backed by Redis Pub/Sub stream worker transitions directly to the browser with zero polling overhead.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Rate Limiting</h3>
+                <span className="text-[10px] font-mono text-amber-400">Token Bucket</span>
+              </div>
+              <p className="text-xs text-zinc-400 font-light leading-relaxed">
+                Configurable per-job-type quotas (e.g. 5 req/s for emails) protect downstream third-party APIs from HTTP 429 throttling.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Recurring Cron</h3>
+                <span className="text-[10px] font-mono text-violet-400">Redis ZSET</span>
+              </div>
+              <p className="text-xs text-zinc-400 font-light leading-relaxed">
+                Native BullMQ schedulers execute periodic cron workflows (e.g. `*/5 * * * *`) without external cron daemons.
               </p>
             </div>
 

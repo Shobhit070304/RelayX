@@ -20,6 +20,8 @@ It uses a **Dual-Layer Architecture**:
 - **Native Dead Letter Queue (DLQ)** — Poison-pill jobs exhausting max attempts quarantine into DLQ with full stack trace preservation and 1-click re-queue / deletion.
 - **Distributed Idempotency (Redis SETNX Locks)** — Atomic in-memory distributed locks (`SET key val EX 300 NX`) guarantee exactly-once enqueue semantics, eliminate race conditions under concurrent burst traffic, and reject duplicate tasks in < 0.5ms with zero database load.
 - **Real-Time Job Streaming (SSE & Redis Pub/Sub)** — Server-Sent Events stream live status transitions (`pending` → `processing` → `completed` / `dead_letter`) from distributed workers directly to the dashboard with zero polling overhead.
+- **Token-Bucket Rate Limiting (Redis Counter)** — Sliding-window atomic rate limits (e.g. 5 req/s for emails) protect downstream third-party APIs from HTTP 429 quota exhaustion.
+- **Recurring Cron Schedulers (Redis ZSET)** — BullMQ Job Schedulers powered by Redis Sorted Sets execute recurring cron patterns (`*/5 * * * *`) without external cron daemons.
 - **Full-Text SQL Search & Pagination** — Search across all active, pending, completed, and DLQ jobs by Job ID, Type, or Error message with indexed SQL pagination.
 - **Redesigned Modern Dark UI** — Ambient glowing hero section, orbital concentric rings, transparent-to-foggy scroll navigation, and Highseat-style throughput charts.
 - **Interactive Technical Blogs** — Built-in engineering articles under `/blogs` detailing the old PostgreSQL flow, new BullMQ flow, and migration trade-offs.

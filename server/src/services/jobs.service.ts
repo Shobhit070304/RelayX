@@ -120,13 +120,14 @@ export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDu
     }
 
     // 2. Dual-Layer: Persist Job to PostgreSQL (System of Record)
+    const cronPattern = input.cron ? input.cron.trim() : null;
     let savedJob: Job | null = null;
     try {
         const insertRes = await pool.query<Job>(
             `INSERT INTO jobs (
                 id, type, queue, payload, status, attempts, max_attempts,
-                priority, delay_seconds, available_at, idempotency_key, created_at, updated_at
-            ) VALUES ($1, $2, $3, $4, 'pending', 0, $5, $6, $7, $8, $9, NOW(), NOW())
+                priority, delay_seconds, available_at, idempotency_key, cron_expression, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, 'pending', 0, $5, $6, $7, $8, $9, $10, NOW(), NOW())
             RETURNING *`,
             [
                 jobId,
@@ -138,6 +139,7 @@ export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDu
                 delaySeconds,
                 availableAt,
                 input.idempotency_key ? input.idempotency_key.trim() : null,
+                cronPattern,
             ]
         );
         savedJob = insertRes.rows[0];
@@ -148,18 +150,37 @@ export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDu
     // 3. Fast Push to BullMQ for In-Memory Execution
     let bullJob: BullJob;
     try {
-        bullJob = await queue.add(input.type, payload, {
-            jobId,
-            priority: priority > 0 ? priority : undefined,
-            attempts: maxAttempts,
-            delay: delayMs,
-            backoff: {
-                type: 'exponential',
-                delay: 1000,
-            },
-            removeOnComplete: { count: 1000 },
-            removeOnFail: false,
-        });
+        if (cronPattern) {
+            const schedulerId = `cron:${input.type}:${jobId.slice(0, 8)}`;
+            bullJob = await queue.upsertJobScheduler(
+                schedulerId,
+                { pattern: cronPattern },
+                {
+                    name: input.type,
+                    data: payload,
+                    opts: {
+                        attempts: maxAttempts,
+                        priority: priority > 0 ? priority : undefined,
+                        backoff: { type: 'exponential', delay: 1000 },
+                        removeOnComplete: { count: 1000 },
+                        removeOnFail: false,
+                    },
+                }
+            );
+        } else {
+            bullJob = await queue.add(input.type, payload, {
+                jobId,
+                priority: priority > 0 ? priority : undefined,
+                attempts: maxAttempts,
+                delay: delayMs > 0 ? delayMs : undefined,
+                backoff: {
+                    type: 'exponential',
+                    delay: 1000,
+                },
+                removeOnComplete: { count: 1000 },
+                removeOnFail: false,
+            });
+        }
     } catch (bullErr) {
         // If queueing fails, release the Redis lock so client can retry
         if (redisLockKey) {
@@ -366,14 +387,29 @@ export async function discardDeadLetterJob(id: string): Promise<boolean> {
 }
 
 // ── Database Tracking Hook Helpers for Worker ───────────────────────────────
-export async function dbMarkJobProcessing(jobId: string, attempts: number): Promise<void> {
+export async function dbMarkJobProcessing(
+    jobId: string,
+    attempts: number,
+    jobName = 'unknown',
+    payload: Record<string, unknown> = {}
+): Promise<void> {
     try {
         await pool.query(
-            `UPDATE jobs SET status = 'processing', attempts = $1, started_at = NOW(), updated_at = NOW() WHERE id = $2`,
-            [attempts, jobId]
+            `INSERT INTO jobs (id, type, queue, payload, status, attempts, started_at, updated_at)
+             VALUES ($1, $2, 'default', $3, 'processing', $4, NOW(), NOW())
+             ON CONFLICT (id) DO UPDATE
+             SET status = 'processing', attempts = EXCLUDED.attempts, started_at = NOW(), updated_at = NOW()`,
+            [jobId, jobName, JSON.stringify(payload), attempts]
         );
     } catch {
-        // Soft fail
+        try {
+            await pool.query(
+                `UPDATE jobs SET status = 'processing', attempts = $1, started_at = NOW(), updated_at = NOW() WHERE id = $2`,
+                [attempts, jobId]
+            );
+        } catch {
+            // Soft fail
+        }
     }
 
     publishJobEvent({
@@ -435,4 +471,37 @@ export async function dbMarkJobFailed(jobId: string, attempts: number, maxAttemp
         },
         timestamp: new Date().toISOString(),
     }).catch(() => {});
+}
+
+export interface RecurringJobInfo {
+    key: string;
+    name: string;
+    id: string;
+    pattern: string;
+    next: number | null;
+}
+
+export async function listRecurringJobs(): Promise<RecurringJobInfo[]> {
+    try {
+        const schedulers = await queue.getJobSchedulers();
+        return schedulers.map((s) => ({
+            key: s.key,
+            name: s.name,
+            id: s.id || s.key,
+            pattern: s.pattern || (s.every ? `every:${s.every}ms` : ''),
+            next: s.next || null,
+        }));
+    } catch (err) {
+        console.warn('[jobs] Failed to retrieve repeatable job schedulers from BullMQ:', err);
+        return [];
+    }
+}
+
+export async function removeRecurringJob(key: string): Promise<boolean> {
+    try {
+        return await queue.removeJobScheduler(key);
+    } catch (err) {
+        console.warn('[jobs] Failed to remove repeatable job scheduler:', err);
+        return false;
+    }
 }

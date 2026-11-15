@@ -1,13 +1,14 @@
 import { Request, Response } from 'express';
-import { createJob, getJobById, listJobs } from '../services/jobs.service';
+import { createJob, getJobById, listJobs, listRecurringJobs, removeRecurringJob } from '../services/jobs.service';
 import { getHandler, validatePayload } from '../workers/handlers/index';
 import { subscribeToJobEvents } from '../services/events.service';
+import { getRateLimits } from '../services/rate-limiter.service';
 
 const MAX_ATTEMPTS_LIMIT = 25;
 
 export async function createJobHandler(req: Request, res: Response) {
     try {
-        const { type, payload, max_attempts, delay_seconds, run_at, idempotency_key, priority } = req.body;
+        const { type, payload, max_attempts, delay_seconds, run_at, idempotency_key, priority, cron } = req.body;
 
         // 1. type must be a non-empty string
         if (!type || typeof type !== 'string') {
@@ -64,7 +65,12 @@ export async function createJobHandler(req: Request, res: Response) {
             return res.status(400).json({ error: 'idempotency_key must be a non-empty string' });
         }
 
-        const { job, isDuplicate } = await createJob({ type, payload, max_attempts, delay_seconds, run_at, idempotency_key, priority });
+        // 6. cron — optional cron expression string (e.g. "*/5 * * * *")
+        if (cron !== undefined && (typeof cron !== 'string' || cron.trim() === '')) {
+            return res.status(400).json({ error: 'cron must be a valid non-empty cron expression string' });
+        }
+
+        const { job, isDuplicate } = await createJob({ type, payload, max_attempts, delay_seconds, run_at, idempotency_key, priority, cron });
 
         if (isDuplicate) {
             // Same key seen before — return the original job, not a new one.
@@ -165,4 +171,47 @@ export function streamJobsHandler(req: Request, res: Response) {
         clearInterval(pingInterval);
         unsubscribe();
     });
+}
+
+/**
+ * Fetch active repeatable (Cron) jobs scheduled in Redis Sorted Sets
+ */
+export async function listRecurringJobsHandler(_req: Request, res: Response) {
+    try {
+        const recurring = await listRecurringJobs();
+        return res.status(200).json({ data: recurring });
+    } catch (err) {
+        console.error('Error fetching recurring jobs:', err);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+}
+
+/**
+ * Unschedule a recurring / Cron job from BullMQ & Redis
+ */
+export async function removeRecurringJobHandler(req: Request, res: Response) {
+    try {
+        const rawKey = req.params.key || (req.params as Record<string, string | string[]>)[0];
+        const key = Array.isArray(rawKey) ? rawKey.join('/') : String(rawKey || '');
+        if (!key) {
+            return res.status(400).json({ error: 'Missing repeatable job key' });
+        }
+        const success = await removeRecurringJob(key);
+        return res.status(200).json({ success });
+    } catch (err) {
+        console.error('Error removing recurring job:', err);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
+}
+
+/**
+ * Get active per-job-type token bucket rate limits
+ */
+export async function getRateLimitsHandler(_req: Request, res: Response) {
+    try {
+        return res.status(200).json({ data: getRateLimits() });
+    } catch (err) {
+        console.error('Error fetching rate limits:', err);
+        return res.status(500).json({ error: 'Internal server error' });
+    }
 }

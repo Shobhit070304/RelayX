@@ -12,12 +12,17 @@ import {
     dbMarkJobCompleted,
     dbMarkJobFailed,
 } from './services/jobs.service';
+import { consumeRateLimitToken } from './services/rate-limiter.service';
 import { getHandler } from './workers/handlers';
 import { Job } from './models/job.types';
 
 console.log(`[worker] Starting BullMQ Worker for queue: "${QUEUE_NAME}"`);
 console.log(`[worker] Concurrency limit: ${env.WORKER_CONCURRENCY} parallel jobs`);
 console.log(`[worker] Execution timeout: ${env.JOB_TIMEOUT_MS}ms`);
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function executeWithTimeout<T>(promise: Promise<T>, timeoutMs: number, jobId: string): Promise<T> {
     let timeoutId: NodeJS.Timeout;
@@ -40,7 +45,7 @@ const worker = new Worker(
         }
 
         const attempts = bullJob.attemptsMade + 1;
-        await dbMarkJobProcessing(String(bullJob.id), attempts);
+        await dbMarkJobProcessing(String(bullJob.id), attempts, bullJob.name, (bullJob.data as Record<string, unknown>) || {});
 
         const relayJob: Job = {
             id: String(bullJob.id),
@@ -56,6 +61,16 @@ const worker = new Worker(
             updated_at: new Date(),
             priority: bullJob.opts.priority || 0,
         };
+
+        // Enforce Per-Job-Type Token-Bucket Rate Limiter (protects 3rd-party APIs from 429 throttling)
+        const rateCheck = await consumeRateLimitToken(bullJob.name);
+        if (!rateCheck.allowed) {
+            console.warn(
+                `[rate-limiter] Rate limit exceeded for "${bullJob.name}" ` +
+                `(${rateCheck.current}/${rateCheck.limit} in 1s). Throttling execution for ${rateCheck.retryAfterMs}ms...`
+            );
+            await sleep(rateCheck.retryAfterMs);
+        }
 
         console.log(`[worker] Claimed job ${bullJob.id} (${bullJob.name}, attempt ${attempts}/${bullJob.opts.attempts || 3})`);
 

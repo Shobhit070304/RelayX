@@ -45,9 +45,12 @@ export async function initDatabase(): Promise<void> {
                     dead_lettered_at TIMESTAMPTZ DEFAULT NULL,
                     last_error TEXT DEFAULT NULL,
                     idempotency_key VARCHAR(128) UNIQUE DEFAULT NULL,
+                    cron_expression VARCHAR(64) DEFAULT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cron_expression VARCHAR(64) DEFAULT NULL;
 
                 CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue);

@@ -28,6 +28,7 @@ export interface CreateJobInput {
   delay_seconds?: number | null;
   run_at?: string | null;
   idempotency_key?: string | null;
+  cron?: string | null;
 }
 
 export interface StatsData {
@@ -155,7 +156,45 @@ export const relayApi = {
     const response = await apiClient.delete<{ success?: boolean }>(`/api/dead-letter/${id}`);
     return response.status === 200 || response.status === 204;
   },
+
+  /**
+   * Fetch active repeatable (Cron) jobs scheduled in Redis
+   */
+  async getRecurringJobs(): Promise<RecurringJobInfo[]> {
+    const response = await apiClient.get<{ data: RecurringJobInfo[] }>("/api/jobs/recurring");
+    return response.data.data;
+  },
+
+  /**
+   * Unschedule / remove a repeatable Cron job
+   */
+  async removeRecurringJob(key: string): Promise<boolean> {
+    const response = await apiClient.delete<{ success: boolean }>(`/api/jobs/recurring/${encodeURIComponent(key)}`);
+    return response.data.success;
+  },
+
+  /**
+   * Fetch token-bucket rate limit policies per job type
+   */
+  async getRateLimits(): Promise<Record<string, RateLimitConfig>> {
+    const response = await apiClient.get<{ data: Record<string, RateLimitConfig> }>("/api/rate-limits");
+    return response.data.data;
+  },
 };
+
+export interface RateLimitConfig {
+  max: number;
+  windowSeconds: number;
+  description: string;
+}
+
+export interface RecurringJobInfo {
+  key: string;
+  name: string;
+  id: string;
+  pattern: string;
+  next: number | null;
+}
 
 export interface JobStreamEvent {
   type:
