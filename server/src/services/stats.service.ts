@@ -1,4 +1,4 @@
-import { pool } from '../config/db';
+import { queue } from './jobs.service';
 
 export interface JobCounts {
     pending: number;
@@ -28,97 +28,70 @@ export interface JobStats {
 }
 
 export async function getJobStats(): Promise<JobStats> {
-    const [countsResult, throughputResult, perfResult, dlqResult] = await Promise.all([
-        pool.query<{ status: string; count: string }>(
-            `SELECT status, COUNT(*) as count FROM jobs GROUP BY status`
-        ),
-
-        pool.query<{
-            completed_last_hour: string;
-            completed_last_24h: string;
-            failed_last_hour: string;
-            failed_last_24h: string;
-        }>(
-            `SELECT
-        COUNT(*) FILTER (WHERE status = 'completed'
-          AND updated_at > now() - interval '1 hour')  AS completed_last_hour,
-        COUNT(*) FILTER (WHERE status = 'completed'
-          AND updated_at > now() - interval '24 hours') AS completed_last_24h,
-        COUNT(*) FILTER (
-          WHERE updated_at > now() - interval '1 hour'
-            AND (
-              status = 'dead_letter'
-              OR (status = 'pending' AND attempts > 0 AND last_error IS NOT NULL)
-            )
-        ) AS failed_last_hour,
-        COUNT(*) FILTER (
-          WHERE updated_at > now() - interval '24 hours'
-            AND (
-              status = 'dead_letter'
-              OR (status = 'pending' AND attempts > 0 AND last_error IS NOT NULL)
-            )
-        ) AS failed_last_24h
-       FROM jobs`
-        ),
-
-        pool.query<{
-            avg_seconds: string | null;
-            total_completed: string;
-            total_terminal: string;
-        }>(
-            `SELECT
-        AVG(EXTRACT(EPOCH FROM (updated_at - started_at))) FILTER (WHERE status = 'completed') AS avg_seconds,
-        COUNT(*) FILTER (WHERE status = 'completed')        AS total_completed,
-        COUNT(*) FILTER (WHERE status IN ('completed', 'dead_letter')) AS total_terminal
-       FROM jobs
-       WHERE status IN ('completed', 'dead_letter')
-         AND started_at IS NOT NULL`
-        ),
-
-        pool.query<{ count: string; oldest: string | null }>(
-            `SELECT COUNT(*) AS count, MIN(dead_lettered_at) AS oldest
-       FROM jobs WHERE status = 'dead_letter'`
-        ),
+    const [counts, completedJobs, failedJobs] = await Promise.all([
+        queue.getJobCounts('waiting', 'active', 'completed', 'failed', 'delayed', 'prioritized'),
+        queue.getCompleted(0, 50),
+        queue.getFailed(0, 50),
     ]);
 
-    // Build counts with safe defaults (statuses with 0 jobs won't appear in GROUP BY result)
-    const counts: JobCounts = {
-        pending: 0, processing: 0, completed: 0,
-        failed: 0, dead_letter: 0, total: 0,
-    };
-    for (const row of countsResult.rows) {
-        const key = row.status as keyof Omit<JobCounts, 'total'>;
-        const n = parseInt(row.count, 10);
-        counts[key] = n;
-        counts.total += n;
+    const pending = (counts.waiting || 0) + (counts.delayed || 0) + (counts.prioritized || 0);
+    const processing = counts.active || 0;
+    const completed = counts.completed || 0;
+    const failed = counts.failed || 0;
+    const dead_letter = failed;
+    const total = pending + processing + completed + failed;
+
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+    const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+
+    const completed_last_hour = completedJobs.filter((j) => j.finishedOn && j.finishedOn >= oneHourAgo).length;
+    const completed_last_24h = completedJobs.filter((j) => j.finishedOn && j.finishedOn >= oneDayAgo).length;
+    const failed_last_hour = failedJobs.filter((j) => j.finishedOn && j.finishedOn >= oneHourAgo).length;
+    const failed_last_24h = failedJobs.filter((j) => j.finishedOn && j.finishedOn >= oneDayAgo).length;
+
+    // Compute average duration across completed jobs
+    let avg_processing_time_seconds: number | null = null;
+    const completedWithDuration = completedJobs.filter((j) => j.processedOn && j.finishedOn && j.finishedOn >= j.processedOn);
+    if (completedWithDuration.length > 0) {
+        const totalDurationMs = completedWithDuration.reduce((acc, j) => acc + (j.finishedOn! - j.processedOn!), 0);
+        avg_processing_time_seconds = parseFloat((totalDurationMs / completedWithDuration.length / 1000).toFixed(2));
     }
 
-    const tp = throughputResult.rows[0];
-    const perf = perfResult.rows[0];
-    const dlq = dlqResult.rows[0];
+    const totalTerminal = completed + failed;
+    const success_rate_percent = totalTerminal > 0
+        ? parseFloat(((completed / totalTerminal) * 100).toFixed(1))
+        : null;
 
-    const totalCompleted = parseInt(perf.total_completed, 10);
-    const totalTerminal = parseInt(perf.total_terminal, 10);
+    let oldest_dead_lettered_at: string | null = null;
+    if (failedJobs.length > 0) {
+        const timestamps = failedJobs.map((j) => j.finishedOn || j.timestamp).filter(Boolean);
+        if (timestamps.length > 0) {
+            oldest_dead_lettered_at = new Date(Math.min(...timestamps)).toISOString();
+        }
+    }
 
     return {
-        counts,
+        counts: {
+            pending,
+            processing,
+            completed,
+            failed,
+            dead_letter,
+            total,
+        },
         throughput: {
-            completed_last_hour: parseInt(tp.completed_last_hour, 10),
-            completed_last_24h: parseInt(tp.completed_last_24h, 10),
-            failed_last_hour: parseInt(tp.failed_last_hour, 10),
-            failed_last_24h: parseInt(tp.failed_last_24h, 10),
+            completed_last_hour,
+            completed_last_24h,
+            failed_last_hour,
+            failed_last_24h,
         },
         performance: {
-            avg_processing_time_seconds: perf.avg_seconds
-                ? parseFloat(parseFloat(perf.avg_seconds).toFixed(2))
-                : null,
-            success_rate_percent: totalTerminal > 0
-                ? parseFloat(((totalCompleted / totalTerminal) * 100).toFixed(1))
-                : null,
+            avg_processing_time_seconds,
+            success_rate_percent,
         },
         dead_letter: {
-            count: parseInt(dlq.count, 10),
-            oldest_dead_lettered_at: dlq.oldest ?? null,
+            count: dead_letter,
+            oldest_dead_lettered_at,
         },
     };
 }

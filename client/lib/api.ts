@@ -141,21 +141,6 @@ export const relayApi = {
   },
 
   /**
-   * Fetch dead letter queue jobs
-   */
-  async getDeadLetterJobs(params?: { limit?: number; offset?: number }): Promise<{ jobs: Job[]; total: number; has_more: boolean; limit: number; offset: number }> {
-    const response = await apiClient.get<PaginatedResponse<Job>>("/api/dead-letter", { params });
-    const { data, pagination } = response.data;
-    return {
-      jobs: data,
-      total: pagination.total,
-      has_more: pagination.has_more,
-      limit: pagination.limit,
-      offset: pagination.offset,
-    };
-  },
-
-  /**
    * Retry a dead-lettered job (resets attempts to 0 & status to pending)
    */
   async retryDeadLetterJob(id: string): Promise<Job> {

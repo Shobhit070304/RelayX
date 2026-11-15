@@ -5,93 +5,46 @@
   --font-geist-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
-@layer utilities {
-  .font-tnr {
-    font-family: "Times New Roman", Times, Georgia, serif;
-  }
+/* ── Zinc / Gray Color Theme ──────────────────────────────────────────────── */
+body {
+  background-color: #09090b;
+  color: #f4f4f5;
+  font-family: var(--font-geist-sans);
 }
 
-/* ── Ultra-Premium Tactile Film Grain Jitter ──────────────────────────────── */
-@keyframes film-jitter {
-  0% { transform: translate(0, 0); }
-  20% { transform: translate(-3px, 2px); }
-  40% { transform: translate(2px, -3px); }
-  60% { transform: translate(-2px, -1px); }
-  80% { transform: translate(3px, 1px); }
-  100% { transform: translate(0, 0); }
-}
-
-.animate-subtle-jitter {
-  animation: film-jitter 0.18s steps(4) infinite;
-}
-
-.grain-jitter-overlay {
-  position: fixed;
-  inset: -40px;
-  width: calc(100% + 80px);
-  height: calc(100% + 80px);
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 300 300' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.08'/%3E%3C/svg%3E");
+/* ── Refined Subtle Zinc Hero Lighting ────────────────────────────────────── */
+.hero-zinc-glow {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 1100px;
+  height: 520px;
+  background: radial-gradient(
+    ellipse 70% 50% at 50% 0%,
+    rgba(63, 63, 70, 0.22) 0%,
+    rgba(39, 39, 42, 0.12) 40%,
+    transparent 75%
+  );
   pointer-events: none;
-  mix-blend-mode: overlay;
+  z-index: 0;
 }
 
-/* ── Rich SaaS Ambient Gradient Glow with Breathing Drift ────────────────── */
-@keyframes ambient-glow-pulse {
-  0% {
-    opacity: 0.88;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.05) translateY(-8px);
-  }
-  100% {
-    opacity: 0.88;
-    transform: scale(1);
-  }
-}
-
-.animate-ambient-glow {
-  animation: ambient-glow-pulse 9s ease-in-out infinite alternate;
-}
-
-.bg-ambient-glow {
+/* ── Clean Subtle Grid for Depth ──────────────────────────────────────────── */
+.bg-zinc-grid {
   background-image: 
-    /* Top Amber / Honey Solar Flare */
-    radial-gradient(ellipse 80% 55% at 50% -12%, rgba(245, 158, 11, 0.25), transparent 70%),
-    /* Right Electric Indigo / Violet Bloom */
-    radial-gradient(ellipse 65% 50% at 92% 18%, rgba(99, 102, 241, 0.22), transparent 65%),
-    /* Left Velvet Crimson / Magenta Accent */
-    radial-gradient(circle 600px at 8% 40%, rgba(225, 29, 72, 0.14), transparent 65%),
-    /* Bottom Deep Emerald / Cyan Horizon */
-    radial-gradient(ellipse 60% 45% at 75% 85%, rgba(16, 185, 129, 0.10), transparent 60%);
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse 65% 55% at 50% 30%, black 20%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse 65% 55% at 50% 30%, black 20%, transparent 80%);
 }
 
-/* ── Radial-Masked Micro Grid ─────────────────────────────────────────────── */
-.bg-grid-subtle {
-  background-image: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 45%, transparent 85%);
-  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 25%, black 45%, transparent 85%);
+html {
+  scroll-behavior: smooth;
 }
 
-/* Custom compact scrollbar */
-::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-::-webkit-scrollbar-track {
-  background: rgba(10, 10, 10, 0.5);
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(80, 80, 80, 0.5);
-  border-radius: 2px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(120, 120, 120, 0.8);
+.font-tnr {
+  font-family: "Times New Roman", Times, Georgia, serif;
 }

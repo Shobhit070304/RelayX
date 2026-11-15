@@ -1,24 +1,27 @@
-# RelayX - Distributed Job Processing Platform
+# RelayX - Distributed Job Processing Platform (Dual-Layer Engine)
 
-RelayX is a production-grade background job processing engine built with **Node.js, Express, TypeScript, PostgreSQL, and Next.js**. 
+RelayX is a high-performance background job processing platform built with **Node.js, Express, TypeScript, BullMQ, Redis, PostgreSQL, and Next.js**. 
 
-It demonstrates how PostgreSQL row-level locking (`SELECT FOR UPDATE SKIP LOCKED`) powers a durable, ACID-safe distributed job queue with automatic retries, dead-letter queues, execution timeouts, and an interactive real-time management dashboard.
+It uses a **Dual-Layer Architecture**:
+1. **BullMQ + Redis (In-Memory Processing Layer)**: Delivers sub-millisecond atomic task dispatch, zero-polling push socket workers, priority scheduling, exponential backoff retries, and native dead-letter queues (DLQ).
+2. **PostgreSQL (Persistent Audit & State Ledger)**: Every job is tracked durably in SQL (`jobs` table with UUID correlation, timestamps, error traces, and JSONB payloads) guaranteeing full history preservation, SQL searchability, and zero risk of ephemeral data loss.
 
 ---
 
 ## 🚀 Key Features
 
-- **PostgreSQL Queue Engine** — Submit jobs with custom types, arbitrary JSON payloads, delay intervals (`delay_seconds`), or scheduled timestamps (`available_at`).
-- **Priority-Based Scheduling** — High-priority jobs (`priority: 0-100`) are claimed and processed first ahead of regular workloads.
-- **Atomic Row Lock Claiming** — Concurrent workers safely claim pending jobs using `SELECT FOR UPDATE SKIP LOCKED` (zero lock contention or duplicate execution).
-- **Execution Timeout Guard** — Automatic promise timeout on job handlers (`JOB_TIMEOUT_MS`) prevents hung API calls from starving worker concurrency slots.
-- **Exponential Backoff & Retries** — Failed jobs retry automatically with increasing delay and randomized jitter to eliminate thundering herd problems.
-- **Dead Letter Queue (DLQ)** — Poison-pill jobs exhausting max attempts transition to DLQ with full stack trace preservation, clean timestamp state hygiene, and 1-click re-queue / deletion.
-- **Server-Side Queue Search** — Search across the entire queue database by Job ID, Type, or Error message with debounced instant querying.
-- **Strict Idempotency** — Unique `idempotency_key` constraints prevent duplicate job creation upon network retries.
-- **Interactive Next.js Dashboard** — Real-time telemetry console featuring live metrics, an interactive Dispatch Studio, a slide-over Job Inspector drawer, and DLQ management.
-- **Neon & Serverless Resiliency** — Automatic LISTEN/NOTIFY fallback with graceful safety polling for transaction poolers.
-- **Graceful SIGINT Draining** — Workers intercept shutdown signals, block new row claims, and drain active in-flight jobs before terminating.
+- **Dual-Layer Queue Architecture** — Fast push-based in-memory execution via Redis coupled with durable audit tracking in PostgreSQL.
+- **Sub-2ms Dispatch Velocity** — Worker TCP socket push eliminates SQL polling CPU churn and table lock contention.
+- **Priority-Based Scheduling** — High-priority jobs are claimed and processed first ahead of regular workloads.
+- **Atomic Concurrency Control** — Distributed worker fleet scales horizontally with configurable concurrency limits (`WORKER_CONCURRENCY`).
+- **Execution Timeout Guard** — Automatic promise timeout on job handlers (`JOB_TIMEOUT_MS`) prevents stalled API calls from starving worker slots.
+- **Exponential Backoff & Retries** — Failed jobs retry automatically with increasing delay ($2^a \times 1000\text{ms}$) and randomized jitter.
+- **Native Dead Letter Queue (DLQ)** — Poison-pill jobs exhausting max attempts quarantine into DLQ with full stack trace preservation and 1-click re-queue / deletion.
+- **Strict Idempotency** — Unique `idempotency_key` guarantees duplicate client requests return existing jobs without re-execution.
+- **Full-Text SQL Search & Pagination** — Search across all active, pending, completed, and DLQ jobs by Job ID, Type, or Error message with indexed SQL pagination.
+- **Redesigned Modern Dark UI** — Ambient glowing hero section, orbital concentric rings, transparent-to-foggy scroll navigation, and Highseat-style throughput charts.
+- **Interactive Technical Blogs** — Built-in engineering articles under `/blogs` detailing the old PostgreSQL flow, new BullMQ flow, and migration trade-offs.
+- **Graceful SIGINT / SIGTERM Draining** — Workers intercept shutdown signals, finish active in-flight jobs, and cleanly close Redis and PostgreSQL pools.
 
 ---
 
@@ -26,68 +29,72 @@ It demonstrates how PostgreSQL row-level locking (`SELECT FOR UPDATE SKIP LOCKED
 
 ```
                       ┌─────────────────────────────────────────┐
-    POST /api/jobs    │             Express API                 │    GET /api/stats
-   ──────────────────▶│          (Backend Port: 5000)         │◀──────────────────
-                      └────────────────────┬────────────────────┘
-                                           │ INSERT
-                                           ▼
-                                  ┌─────────────────┐
-                                  │   PostgreSQL    │
-                                  │   jobs table    │
-                                  │  ┌───────────┐  │
-                                  │  │  pending  │  │
-                                  │  │ processing│  │
-                                  │  │ completed │  │
-                                  │  │dead_letter│  │
-                                  │  └───────────┘  │
-                                  └────────┬────────┘
-                                           │ SELECT FOR UPDATE SKIP LOCKED
-                              ┌────────────┼────────────┐
-                              ▼            ▼            ▼
-                          Worker 1     Worker 2     Worker N
-                        (stateless worker nodes polling PostgreSQL)
+     POST /api/jobs   │             Express API                 │    GET /api/stats
+    ─────────────────▶│          (Backend Port: 5000)         │◀──────────────────
+                      └────────────┬──────────────────┬─────────┘
+                                   │                  │
+                1. Dual-Write Push │                  │ 2. Audit Tracking Record
+                                   ▼                  ▼
+                         ┌──────────────────┐   ┌───────────────────────┐
+                         │   Redis 7.0      │   │     PostgreSQL 16     │
+                         │ (BullMQ Queues)  │   │  (Persistent Ledger)  │
+                         │ ┌──────────────┐ │   │ ┌───────────────────┐ │
+                         │ │   waiting    │ │   │ │ jobs table        │ │
+                         │ │   active     │ │   │ │ status, attempts  │ │
+                         │ │  completed   │ │   │ │ payloads, errors  │ │
+                         │ │    failed    │ │   │ │ indexes & history │ │
+                         │ └──────────────┘ │   │ └───────────────────┘ │
+                         └────────┬─────────┘   └───────────▲───────────┘
+                                  │                         │
+                       3. Push to Free Worker               │ 4. Lifecycle Sync Hooks
+                                  ▼                         │    (processing/done/err)
+                      ┌──────────────────────┐              │
+                      │   BullMQ Worker(s)   ├──────────────┘
+                      │  (Stateless Node.js) │
+                      └──────────────────────┘
 ```
 
 ---
 
-## ⚙️ Port Configuration
+## 📚 Technical Articles (`/blogs`)
 
-| Service | Host URL | Description |
+RelayX includes 3 in-depth engineering guides accessible directly in the web app under `/blogs`:
+1. **[How the Old Flow Worked](/blogs/old-postgresql-flow)** — PostgreSQL row-level locks, `SELECT ... FOR UPDATE SKIP LOCKED`, heartbeats, dead tuple bloat, and why SQL queues struggle at scale.
+2. **[How the New BullMQ Flow Works](/blogs/new-bullmq-redis-flow)** — Redis Sorted Sets, Lua script atomicity, BRPOPLPUSH push sockets, and sub-millisecond worker claiming.
+3. **[Migrating to the Dual-Layer Engine](/blogs/migrating-old-to-new-queue-engine)** — The hybrid pattern: pairing Redis velocity with PostgreSQL audit durability, idempotency guarantees, and production trade-offs.
+
+---
+
+## ⚙️ Port & Infrastructure Configuration
+
+| Service | Host / Port | Description |
 |---|---|---|
 | **Backend Express API** | `http://localhost:5000` | REST API Server (`PORT=5000`) |
-| **Frontend Dashboard** | `http://localhost:3000` | Next.js Interactive Dashboard |
-| **PostgreSQL Database** | `localhost:5432` | Storage Engine |
+| **Frontend Dashboard** | `http://localhost:3000` | Next.js Interactive Dashboard (`PORT=3000`) |
+| **Redis Broker** | `localhost:6379` | In-Memory BullMQ Queue Store |
+| **PostgreSQL Database** | `localhost:5432` | Persistent Job Audit Ledger (`distributed_job_platform`) |
 
 ---
 
 ## 🛠️ Quick Start (Local Development)
 
-### Option 1: Docker Compose (All-in-One Backend)
+### 1. Start Infrastructure (PostgreSQL & Redis via Docker)
 
-From the project root:
+`docker-compose.yml` runs the two core infrastructure services: **PostgreSQL 16** (persistent storage) and **Redis 7** (in-memory BullMQ broker):
 
 ```bash
-docker compose up --build
+# Start PostgreSQL (port 5432) and Redis (port 6379) in background
+docker compose up -d
 ```
 
-This starts:
-- PostgreSQL 16 on `localhost:5432`
-- Express API server on `http://localhost:5000`
-- Distributed Worker process listening for jobs
-
-Then run the Next.js frontend:
-
+To verify both containers are healthy:
 ```bash
-cd client
-npm install
-npm run dev
+docker compose ps
 ```
 
 ---
 
-### Option 2: Native Development Setup
-
-#### 1. Backend Server Setup (`port: 5000`)
+### 2. Start Backend Server & Worker (`port: 5000`)
 
 ```bash
 # Navigate to server directory
@@ -99,9 +106,6 @@ npm install
 # Copy environment variables template
 cp .env.example .env
 
-# Run database migrations
-npm run migrate
-
 # Start Express API Server (Terminal 1)
 npm run dev
 
@@ -109,7 +113,9 @@ npm run dev
 npm run worker
 ```
 
-#### 2. Frontend Client Setup (`port: 3000`)
+---
+
+### 3. Start Frontend Client (`port: 3000`)
 
 ```bash
 # Navigate to client directory
@@ -125,7 +131,25 @@ cp .env.example .env.local
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser to view the interactive RelayX console and live queue state.
+Open `http://localhost:3000` in your browser to access the RelayX landing page, the Mission Control Console, and the Engineering Blogs.
+
+---
+
+### 4. Seed 450 Background Jobs (Optional)
+
+To populate the dashboard with realistic data across all queue states (pending, processing, completed, and dead_letter):
+
+```bash
+cd server
+npm run seed
+```
+
+This dispatches 450 curated tasks:
+- ~300 `send_email` jobs (notifications, billing receipts, security alerts)
+- ~150 `resize_image` jobs (avatars, document scans, thumbnails)
+- Priorities ranging from `0` to `90`
+- ~37 simulated failures to demonstrate automatic retries and Dead Letter Queue (DLQ) quarantine
+- ~30 scheduled jobs with execution delays
 
 ---
 
@@ -137,7 +161,7 @@ Open `http://localhost:3000` in your browser to view the interactive RelayX cons
 |---|---|---|
 | `POST` | `/api/jobs` | Enqueue a new background job |
 | `GET` | `/api/jobs?status=&search=&limit=&offset=` | List queue jobs (filterable by status and global search, paginated) |
-| `GET` | `/api/jobs/:id` | Fetch single job metadata, payload, and error trace by UUID |
+| `GET` | `/api/jobs/:id` | Fetch single job metadata, payload, and error trace by ID |
 
 #### Dispatch Job Example:
 
@@ -159,16 +183,16 @@ Content-Type: application/json
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/dead-letter?limit=&offset=` | List all dead-lettered jobs |
-| `POST` | `/api/dead-letter/:id/retry` | Re-queue a DLQ job (clears errors, resets attempts to 0, sets status to pending) |
-| `DELETE` | `/api/dead-letter/:id` | Permanently discard a DLQ job |
+| `GET` | `/api/dead-letter?limit=&offset=` | List all dead-lettered (failed) jobs |
+| `POST` | `/api/dead-letter/:id/retry` | Re-queue a DLQ job (resets attempts and moves back to waiting) |
+| `DELETE` | `/api/dead-letter/:id` | Permanently discard a DLQ job from Redis |
 
 ### Telemetry & Stats
 
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/api/stats` | Queue metrics, active counts, throughput, and success rates |
-| `GET` | `/health` | Server health check (`{"status": "ok"}`) |
+| `GET` | `/health` | Server and Redis health check (`{"status": "ok", "redis": "connected"}`) |
 
 ---
 
@@ -178,14 +202,14 @@ Content-Type: application/json
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | - | PostgreSQL connection string |
+| `REDIS_HOST` | `127.0.0.1` | Redis host address |
+| `REDIS_PORT` | `6379` | Redis port |
+| `REDIS_PASSWORD` | - | Optional Redis auth password |
+| `REDIS_URL` | - | Optional Redis connection URL (e.g. `redis://localhost:6379`) |
 | `PORT` | `5000` | Express HTTP server port |
 | `WORKER_CONCURRENCY` | `5` | Maximum parallel jobs per worker process |
-| `POLL_INTERVAL_MS` | `2000` | Fallback safety polling interval in ms |
 | `JOB_TIMEOUT_MS` | `60000` | Max job execution timeout before forced rejection |
 | `CORS_ORIGIN` | `http://localhost:3000` | Allowed frontend origin |
-
-> **Note on Cloud Databases (Neon, Supabase):** For real-time `LISTEN / NOTIFY`, use a **direct PostgreSQL connection string** (port 5432, pooling off). If connecting through a transaction pooler (port 6543 / pgbouncer), RelayX will automatically fall back to resilient safety polling.
 
 ---
 

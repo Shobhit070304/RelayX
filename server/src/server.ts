@@ -5,12 +5,17 @@ import { env, validateEnv } from './config/env';
 validateEnv();
 
 import app from './app';
-import { pool } from './config/db';
+import { redisClient } from './config/redis';
+import { pool, initDatabase } from './config/db';
+import { queue } from './services/jobs.service';
 
 const PORT = env.PORT;
 
+initDatabase().catch((err) => console.error('[postgres] Init error:', err));
+
 const server = app.listen(PORT, () => {
-    console.log(`[api] Server running on http://localhost:${PORT}`);
+    console.log(`[api] RelayX API server running on http://localhost:${PORT}`);
+    console.log(`[api] Dual-Layer Engine: BullMQ (Processing) + PostgreSQL (Audit/Tracking)`);
 });
 
 async function shutdown(signal: string): Promise<void> {
@@ -18,12 +23,17 @@ async function shutdown(signal: string): Promise<void> {
 
     server.close(async () => {
         console.log('[api] HTTP server closed');
-        await pool.end();
-        console.log('[api] DB pool closed — exiting');
+        try {
+            await queue.close();
+            await redisClient.quit();
+            await pool.end();
+            console.log('[api] Connections closed cleanly — exiting');
+        } catch (err) {
+            console.error('[api] Error during disconnect:', err);
+        }
         process.exit(0);
     });
 
-    // Force exit if graceful shutdown takes too long
     setTimeout(() => {
         console.error('[api] Forced shutdown after timeout');
         process.exit(1);

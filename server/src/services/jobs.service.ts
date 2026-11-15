@@ -1,187 +1,147 @@
-import { v4 as uuidv4 } from 'uuid';
+import { Queue, Job as BullJob } from 'bullmq';
+import { v4 } from 'uuid';
+import { redisConnectionOptions } from '../config/redis';
 import { pool } from '../config/db';
-import { Job, CreateJobInput } from '../models/job.types';
+import { Job, JobStatus, CreateJobInput } from '../models/job.types';
 
-// Type guard for PostgreSQL driver errors that carry a vendor error code.
-interface PgError extends Error { code: string; }
-function isPgError(err: unknown): err is PgError {
-    return typeof err === 'object' && err !== null && 'code' in err;
-}
+export const QUEUE_NAME = 'relayx-jobs';
 
-export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDuplicate: boolean }> {
-    const id = uuidv4();
-    const { type, payload = {}, max_attempts = 3, delay_seconds, run_at, idempotency_key, priority = 0 } = input;
+export const queue = new Queue(QUEUE_NAME, {
+    connection: redisConnectionOptions,
+});
 
-    // Compute available_at from either run_at or delay_seconds
-    let availableAt: Date;
-    if (run_at) {
-        availableAt = new Date(run_at);
+export async function mapBullJobToJob(bullJob: BullJob): Promise<Job> {
+    const state = await bullJob.getState();
+    let status: JobStatus = 'pending';
+    if (state === 'active') {
+        status = 'processing';
+    } else if (state === 'completed') {
+        status = 'completed';
+    } else if (state === 'failed') {
+        status = 'dead_letter';
     } else {
-        const seconds = delay_seconds ?? 0;
-        availableAt = new Date(Date.now() + seconds * 1000);
+        status = 'pending';
     }
 
-    try {
-        const result = await pool.query<Job>(
-            `INSERT INTO jobs(id, type, payload, max_attempts, available_at, idempotency_key, priority)
-            VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-            [id, type, payload, max_attempts, availableAt, idempotency_key ?? null, priority]
-        );
-        const job = result.rows[0];
+    const createdAt = new Date(bullJob.timestamp);
+    const startedAt = bullJob.processedOn ? new Date(bullJob.processedOn) : null;
+    const finishedAt = bullJob.finishedOn ? new Date(bullJob.finishedOn) : null;
 
-        // Fire a push notification to all listening workers.
-        // We fire-and-forget — if it fails, the safety poll will still catch the job.
-        pool.query(`NOTIFY NEW_JOBS`).catch(() => { });
-        return { job, isDuplicate: false };
-    } catch (err) {
-        // PostgreSQL unique constraint violation — idempotency_key already exists.
-        // Return the original job instead of creating a duplicate.
-        if (isPgError(err) && err.code === '23505' && idempotency_key) {
-            const existing = await pool.query<Job>(
-                `SELECT * FROM jobs WHERE idempotency_key = $1`,
-                [idempotency_key]
-            );
-            return { job: existing.rows[0], isDuplicate: true };
-        }
-        throw err; // any other error — rethrow as-is
+    let availableAt: Date | null = createdAt;
+    if (bullJob.opts.delay && bullJob.opts.delay > 0) {
+        availableAt = new Date(bullJob.timestamp + bullJob.opts.delay);
     }
-}
-
-export async function getJobById(id: string): Promise<Job | null> {
-    const result = await pool.query<Job>(
-        `SELECT * FROM jobs WHERE id = $1`,
-        [id]
-    );
-    return result.rows[0] ?? null;
-}
-
-export async function claimNextPendingJob(): Promise<Job | null> {
-    const result = await pool.query<Job>(
-        `UPDATE jobs
-     SET status = 'processing', updated_at = now(), started_at = now()
-     WHERE id = (
-       SELECT id FROM jobs
-       WHERE status = 'pending' AND available_at <= now()
-       ORDER BY priority DESC, available_at ASC, created_at ASC
-       FOR UPDATE SKIP LOCKED
-       LIMIT 1
-     )
-     RETURNING *`
-    );
-    return result.rows[0] ?? null;
-}
-
-export async function markJobCompleted(id: string): Promise<void> {
-    await pool.query(
-        `UPDATE jobs SET status = 'completed', updated_at = now() WHERE id = $1`,
-        [id]
-    );
-}
-
-const BASE_DELAY_MS = 5000;
-
-function computeBackoffMs(attempt: number): number {
-    const exponential = BASE_DELAY_MS * Math.pow(2, attempt - 1);
-    const jitter = Math.random() * 1000;
-    return exponential + jitter;
-}
-
-export async function handleJobFailure(job: Job, error: Error): Promise<void> {
-    const newAttempts = job.attempts + 1;
-
-    if (newAttempts >= job.max_attempts) {
-        await pool.query(
-            `UPDATE jobs
-       SET status = 'dead_letter', attempts = $1, last_error = $2, dead_lettered_at = now(), updated_at = now()
-       WHERE id = $3`,
-            [newAttempts, error.message, job.id]
-        );
-        console.log(`Job ${job.id} exhausted all ${job.max_attempts} attempts. Marked as dead_letter.`);
-        return;
-    }
-
-    const delayMs = computeBackoffMs(newAttempts);
-    await pool.query(
-        `UPDATE jobs
-     SET status = 'pending', attempts = $1, last_error = $2,
-         started_at = null,
-         available_at = now() + ($3 * interval '1 millisecond'),
-         updated_at = now()
-     WHERE id = $4`,
-        [newAttempts, error.message, delayMs, job.id]
-    );
-    console.log(`Job ${job.id} failed (attempt ${newAttempts}/${job.max_attempts}). Retrying in ${Math.round(delayMs / 1000)}s.`);
-}
-
-// For jobs that should not be retried(like invalid input)
-export async function markJobFailedTerminal(id: string, errorMessage: string): Promise<void> {
-    await pool.query(
-        `UPDATE jobs SET status = 'dead_letter', last_error = $1, dead_lettered_at = now(), updated_at = now() WHERE id = $2`,
-        [errorMessage, id]
-    );
-}
-
-
-// --- Dead-Letter Queue (DLQ) Management ---
-export interface DeadLetterListOptions {
-    limit?: number;
-    offset?: number;
-}
-
-export async function getDeadLetterJobs(options: DeadLetterListOptions = {}): Promise<{ jobs: Job[]; total: number }> {
-    const limit = Math.min(options.limit ?? 20, 100);
-    const offset = options.offset ?? 0;
-
-    const [dataResult, countResult] = await Promise.all([
-        pool.query<Job>(
-            `SELECT * FROM jobs
-             WHERE status = 'dead_letter'
-             ORDER BY dead_lettered_at DESC
-             LIMIT $1 OFFSET $2`,
-            [limit, offset]
-        ),
-        pool.query<{ count: string }>(
-            `SELECT COUNT(*) as count FROM jobs WHERE status = 'dead_letter'`
-        ),
-    ]);
 
     return {
-        jobs: dataResult.rows,
-        total: parseInt(countResult.rows[0].count, 10),
+        id: String(bullJob.id),
+        type: bullJob.name,
+        payload: (bullJob.data as Record<string, unknown>) || {},
+        status,
+        attempts: bullJob.attemptsMade,
+        max_attempts: bullJob.opts.attempts || 3,
+        available_at: availableAt,
+        last_error: bullJob.failedReason || null,
+        started_at: startedAt,
+        dead_lettered_at: status === 'dead_letter' ? finishedAt : null,
+        idempotency_key: bullJob.opts.jobId ? String(bullJob.opts.jobId) : null,
+        priority: bullJob.opts.priority || 0,
+        created_at: createdAt,
+        updated_at: finishedAt || startedAt || createdAt,
     };
 }
 
-export async function retryDeadLetterJob(id: string): Promise<Job | null> {
-    const result = await pool.query<Job>(
-        `UPDATE jobs
-     SET status = 'pending',
-         attempts = 0,
-         last_error = null,
-         dead_lettered_at = null,
-         started_at = null,
-         available_at = now(),
-         updated_at = now()
-     WHERE id = $1 AND status = 'dead_letter'
-     RETURNING *`,
-        [id]
-    );
-    const job = result.rows[0] ?? null;
-    if (job) {
-        pool.query(`NOTIFY NEW_JOBS`).catch(() => { });
+export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDuplicate: boolean }> {
+    const jobId = input.idempotency_key ? input.idempotency_key.trim() : v4();
+    const maxAttempts = input.max_attempts || 3;
+    const priority = input.priority !== undefined && input.priority > 0 ? input.priority : 0;
+    const payload = input.payload || {};
+
+    let delaySeconds: number | null = null;
+    let delayMs = 0;
+    let availableAt = new Date();
+
+    if (input.delay_seconds !== undefined && input.delay_seconds !== null && input.delay_seconds > 0) {
+        delaySeconds = Math.round(input.delay_seconds);
+        delayMs = delaySeconds * 1000;
+        availableAt = new Date(Date.now() + delayMs);
+    } else if (input.run_at) {
+        availableAt = new Date(input.run_at);
+        delayMs = Math.max(0, availableAt.getTime() - Date.now());
+        delaySeconds = Math.round(delayMs / 1000);
     }
-    return job;
+
+    // 1. Dual-Layer: Check Idempotency in Database
+    if (input.idempotency_key) {
+        try {
+            const existingRes = await pool.query<Job>(
+                `SELECT * FROM jobs WHERE idempotency_key = $1`,
+                [input.idempotency_key.trim()]
+            );
+            if (existingRes.rows.length > 0) {
+                return {
+                    job: existingRes.rows[0],
+                    isDuplicate: true,
+                };
+            }
+        } catch {
+            // If DB query fails, fallback to BullMQ idempotency check
+            const existingBull = await queue.getJob(jobId);
+            if (existingBull) {
+                return {
+                    job: await mapBullJobToJob(existingBull),
+                    isDuplicate: true,
+                };
+            }
+        }
+    }
+
+    // 2. Dual-Layer: Persist Job to PostgreSQL (System of Record)
+    let savedJob: Job | null = null;
+    try {
+        const insertRes = await pool.query<Job>(
+            `INSERT INTO jobs (
+                id, type, queue, payload, status, attempts, max_attempts,
+                priority, delay_seconds, available_at, idempotency_key, created_at, updated_at
+            ) VALUES ($1, $2, $3, $4, 'pending', 0, $5, $6, $7, $8, $9, NOW(), NOW())
+            RETURNING *`,
+            [
+                jobId,
+                input.type,
+                'default',
+                JSON.stringify(payload),
+                maxAttempts,
+                priority,
+                delaySeconds,
+                availableAt,
+                input.idempotency_key ? input.idempotency_key.trim() : null,
+            ]
+        );
+        savedJob = insertRes.rows[0];
+    } catch (err: unknown) {
+        console.warn('[jobs] Could not write to DB table, queueing directly in Redis:', err instanceof Error ? err.message : String(err));
+    }
+
+    // 3. Fast Push to BullMQ for In-Memory Execution
+    const bullJob = await queue.add(input.type, payload, {
+        jobId,
+        priority: priority > 0 ? priority : undefined,
+        attempts: maxAttempts,
+        delay: delayMs,
+        backoff: {
+            type: 'exponential',
+            delay: 1000,
+        },
+        removeOnComplete: { count: 1000 },
+        removeOnFail: false,
+    });
+
+    const finalJob = savedJob || await mapBullJobToJob(bullJob);
+    return {
+        job: finalJob,
+        isDuplicate: false,
+    };
 }
 
-export async function discardDeadLetterJob(id: string): Promise<boolean> {
-    const result = await pool.query(
-        `DELETE FROM jobs WHERE id = $1 AND status = 'dead_letter'`,
-        [id]
-    );
-    return (result.rowCount ?? 0) > 0;
-}
-
-
-// --- Jobs List + Search ---
 export interface ListJobsOptions {
     status?: string;
     search?: string;
@@ -193,92 +153,202 @@ export async function listJobs(options: ListJobsOptions = {}): Promise<{ jobs: J
     const limit = Math.min(options.limit ?? 10, 100);
     const offset = options.offset ?? 0;
 
-    // Build dynamic WHERE clause safely
-    const conditions: string[] = [];
-    const filterParams: unknown[] = [];
+    // Try PostgreSQL primary read for rich SQL filtering & sorting
+    try {
+        const conditions: string[] = [];
+        const values: unknown[] = [];
 
-    if (options.status) {
-        filterParams.push(options.status);
-        conditions.push(`status = $${filterParams.length}`);
+        if (options.status) {
+            values.push(options.status);
+            conditions.push(`status = $${values.length}`);
+        }
+
+        if (options.search && options.search.trim()) {
+            values.push(`%${options.search.trim()}%`);
+            const pIndex = values.length;
+            conditions.push(`(id ILIKE $${pIndex} OR type ILIKE $${pIndex} OR last_error ILIKE $${pIndex})`);
+        }
+
+        const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+        const [dataRes, countRes] = await Promise.all([
+            pool.query<Job>(
+                `SELECT * FROM jobs ${whereClause} ORDER BY created_at DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+                [...values, limit, offset]
+            ),
+            pool.query<{ count: string }>(
+                `SELECT COUNT(*) as count FROM jobs ${whereClause}`,
+                values
+            ),
+        ]);
+
+        return {
+            jobs: dataRes.rows,
+            total: parseInt(countRes.rows[0]?.count || '0', 10),
+        };
+    } catch {
+        // Fallback to BullMQ in-memory retrieval if DB is temporarily unreachable
+        type StateType = 'waiting' | 'active' | 'completed' | 'failed' | 'delayed' | 'prioritized';
+        let states: StateType[];
+
+        if (options.status === 'pending') {
+            states = ['waiting', 'delayed', 'prioritized'];
+        } else if (options.status === 'processing') {
+            states = ['active'];
+        } else if (options.status === 'completed') {
+            states = ['completed'];
+        } else if (options.status === 'dead_letter') {
+            states = ['failed'];
+        } else {
+            states = ['waiting', 'active', 'completed', 'failed', 'delayed', 'prioritized'];
+        }
+
+        const counts = await queue.getJobCounts(...states);
+        const totalCount = Object.values(counts).reduce((a, b) => a + (b || 0), 0);
+
+        const bullJobs = await queue.getJobs(states, offset, offset + limit - 1, false);
+        const jobs = await Promise.all(bullJobs.map(mapBullJobToJob));
+
+        return { jobs, total: totalCount };
     }
-
-    if (options.search) {
-        filterParams.push(`%${options.search}%`);
-        conditions.push(`(id::text ILIKE $${filterParams.length} OR type ILIKE $${filterParams.length} OR last_error ILIKE $${filterParams.length})`);
-    }
-
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-    const dataParams = [...filterParams, limit, offset];
-    const countParams = [...filterParams];
-
-    const [dataResult, countResult] = await Promise.all([
-        pool.query<Job>(
-            `SELECT * FROM jobs ${where}
-       ORDER BY created_at DESC
-       LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`,
-            dataParams
-        ),
-        pool.query<{ count: string }>(
-            `SELECT COUNT(*) as count FROM jobs ${where}`,
-            countParams
-        ),
-    ]);
-
-    return {
-        jobs: dataResult.rows,
-        total: parseInt(countResult.rows[0].count, 10),
-    };
 }
 
-
-// ── Bug 3 Fix: Orphaned Job Reaper ──────────────────────────────────────────
-// Jobs stuck in 'processing' for longer than STALE_JOB_TIMEOUT_MINUTES are
-// considered orphaned — the worker that claimed them crashed or was killed.
-// This function resets them to 'pending' so another worker can retry them.
-const STALE_JOB_TIMEOUT_MINUTES = 10;
-
-export async function cleanOrphanedJobs(): Promise<number> {
-    const result = await pool.query(
-        // Bug Fix: Check if attempts + 1 >= max_attempts. If true, move the job
-        // to 'dead_letter' instead of 'pending' to prevent poison-pill jobs
-        // from causing infinite crash loops across worker restarts.
-        `UPDATE jobs
-         SET
-           status = CASE 
-                      WHEN attempts + 1 >= max_attempts THEN 'dead_letter'::varchar
-                      ELSE 'pending'::varchar
-                    END,
-           dead_lettered_at = CASE 
-                                WHEN attempts + 1 >= max_attempts THEN now()
-                                ELSE dead_lettered_at
-                              END,
-           attempts   = attempts + 1,
-           last_error = CASE 
-                          WHEN attempts + 1 >= max_attempts THEN 'Worker crashed or was killed. Max attempts exhausted.'
-                          ELSE 'Worker crashed or was killed during execution. Job reset by reaper.'
-                        END,
-           started_at = NULL,
-           available_at = now(),
-           updated_at = now()
-         WHERE status = 'processing'
-           AND updated_at < now() - ($1 * interval '1 minute')
-         RETURNING id, status`,
-        [STALE_JOB_TIMEOUT_MINUTES]
-    );
-
-    const count = result.rowCount ?? 0;
-    if (count > 0) {
-        const deadLettered = result.rows.filter(r => r.status === 'dead_letter').length;
-        const resetPending = count - deadLettered;
-
-        if (resetPending > 0) {
-            console.log(`[reaper] Reset ${resetPending} orphaned processing job(s) back to pending.`);
-            pool.query(`NOTIFY NEW_JOBS`).catch(() => { });
-        }
-        if (deadLettered > 0) {
-            console.log(`[reaper] Marked ${deadLettered} orphaned job(s) as dead_letter (exhausted attempts).`);
-        }
+export async function getJobById(id: string): Promise<Job | null> {
+    try {
+        const res = await pool.query<Job>(`SELECT * FROM jobs WHERE id = $1`, [id]);
+        if (res.rows.length > 0) return res.rows[0];
+    } catch {
+        // Fallback to BullMQ
     }
-    return count;
+
+    const bullJob = await queue.getJob(id);
+    if (!bullJob) return null;
+    return await mapBullJobToJob(bullJob);
+}
+
+export interface DeadLetterListOptions {
+    limit?: number;
+    offset?: number;
+}
+
+export async function getDeadLetterJobs(options: DeadLetterListOptions = {}): Promise<{ jobs: Job[]; total: number }> {
+    const limit = Math.min(options.limit ?? 20, 100);
+    const offset = options.offset ?? 0;
+
+    try {
+        const [dataRes, countRes] = await Promise.all([
+            pool.query<Job>(
+                `SELECT * FROM jobs WHERE status = 'dead_letter' ORDER BY dead_lettered_at DESC NULLS LAST LIMIT $1 OFFSET $2`,
+                [limit, offset]
+            ),
+            pool.query<{ count: string }>(`SELECT COUNT(*) as count FROM jobs WHERE status = 'dead_letter'`),
+        ]);
+
+        return {
+            jobs: dataRes.rows,
+            total: parseInt(countRes.rows[0]?.count || '0', 10),
+        };
+    } catch {
+        const [failedJobs, counts] = await Promise.all([
+            queue.getFailed(offset, offset + limit - 1),
+            queue.getJobCounts('failed'),
+        ]);
+        const jobs = await Promise.all(failedJobs.map(mapBullJobToJob));
+        return { jobs, total: counts.failed || 0 };
+    }
+}
+
+export async function retryDeadLetterJob(id: string): Promise<Job | null> {
+    // 1. Update PostgreSQL state
+    let updatedJob: Job | null = null;
+    try {
+        const res = await pool.query<Job>(
+            `UPDATE jobs
+             SET status = 'pending', attempts = 0, last_error = NULL, dead_lettered_at = NULL, available_at = NOW(), updated_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [id]
+        );
+        updatedJob = res.rows[0] || null;
+    } catch (err) {
+        console.warn('[jobs] Could not update job in DB for retry:', err);
+    }
+
+    // 2. Retry or Re-queue in BullMQ
+    const bullJob = await queue.getJob(id);
+    if (bullJob) {
+        await bullJob.retry();
+        if (!updatedJob) updatedJob = await mapBullJobToJob(bullJob);
+    } else if (updatedJob) {
+        // Re-inject into BullMQ if removed from memory
+        await queue.add(updatedJob.type, updatedJob.payload, {
+            jobId: updatedJob.id,
+            attempts: updatedJob.max_attempts,
+            backoff: { type: 'exponential', delay: 1000 },
+            removeOnComplete: { count: 1000 },
+            removeOnFail: false,
+        });
+    }
+
+    return updatedJob;
+}
+
+export async function discardDeadLetterJob(id: string): Promise<boolean> {
+    try {
+        await pool.query(`DELETE FROM jobs WHERE id = $1`, [id]);
+    } catch (err) {
+        console.warn('[jobs] Could not delete job from DB:', err);
+    }
+
+    const bullJob = await queue.getJob(id);
+    if (bullJob) {
+        await bullJob.remove();
+    }
+    return true;
+}
+
+// ── Database Tracking Hook Helpers for Worker ───────────────────────────────
+export async function dbMarkJobProcessing(jobId: string, attempts: number): Promise<void> {
+    try {
+        await pool.query(
+            `UPDATE jobs SET status = 'processing', attempts = $1, started_at = NOW(), updated_at = NOW() WHERE id = $2`,
+            [attempts, jobId]
+        );
+    } catch {
+        // Soft fail
+    }
+}
+
+export async function dbMarkJobCompleted(jobId: string): Promise<void> {
+    try {
+        await pool.query(
+            `UPDATE jobs SET status = 'completed', completed_at = NOW(), updated_at = NOW() WHERE id = $1`,
+            [jobId]
+        );
+    } catch {
+        // Soft fail
+    }
+}
+
+export async function dbMarkJobFailed(jobId: string, attempts: number, maxAttempts: number, errorMsg: string): Promise<void> {
+    try {
+        const isTerminal = attempts >= maxAttempts;
+        if (isTerminal) {
+            await pool.query(
+                `UPDATE jobs
+                 SET status = 'dead_letter', attempts = $1, last_error = $2, dead_lettered_at = NOW(), updated_at = NOW()
+                 WHERE id = $3`,
+                [attempts, errorMsg, jobId]
+            );
+        } else {
+            await pool.query(
+                `UPDATE jobs
+                 SET status = 'pending', attempts = $1, last_error = $2, updated_at = NOW()
+                 WHERE id = $3`,
+                [attempts, errorMsg, jobId]
+            );
+        }
+    } catch {
+        // Soft fail
+    }
 }

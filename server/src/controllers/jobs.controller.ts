@@ -3,7 +3,6 @@ import { createJob, getJobById, listJobs } from '../services/jobs.service';
 import { getHandler, validatePayload } from '../workers/handlers/index';
 
 const MAX_ATTEMPTS_LIMIT = 25;
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function createJobHandler(req: Request, res: Response) {
     try {
@@ -123,8 +122,8 @@ export async function listJobsHandler(req: Request, res: Response) {
 export async function getJobHandler(req: Request, res: Response) {
     try {
         const { id } = req.params;
-        if (!id || typeof id !== 'string' || !UUID_REGEX.test(id)) {
-            return res.status(400).json({ error: 'Invalid or missing job ID format. Expected a valid UUID.' });
+        if (!id || typeof id !== 'string' || id.trim() === '') {
+            return res.status(400).json({ error: 'Invalid or missing job ID.' });
         }
         const job = await getJobById(id);
         if (!job) {

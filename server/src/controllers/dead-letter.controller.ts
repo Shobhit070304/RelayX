@@ -5,8 +5,6 @@ import {
     discardDeadLetterJob,
 } from '../services/jobs.service';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 export async function listDeadLetterJobsHandler(req: Request, res: Response) {
     try {
         const limit = parseInt(req.query.limit as string, 10) || 20;
@@ -40,8 +38,8 @@ export async function listDeadLetterJobsHandler(req: Request, res: Response) {
 export async function retryDeadLetterJobHandler(req: Request, res: Response) {
     try {
         const id = req.params.id as string;
-        if (!UUID_REGEX.test(id)) {
-            return res.status(400).json({ error: 'Invalid job ID format. Expected a valid UUID.' });
+        if (!id || typeof id !== 'string' || id.trim() === '') {
+            return res.status(400).json({ error: 'Invalid or missing job ID.' });
         }
 
         const job = await retryDeadLetterJob(id);
@@ -58,8 +56,8 @@ export async function retryDeadLetterJobHandler(req: Request, res: Response) {
 export async function discardDeadLetterJobHandler(req: Request, res: Response) {
     try {
         const id = req.params.id as string;
-        if (!UUID_REGEX.test(id)) {
-            return res.status(400).json({ error: 'Invalid job ID format. Expected a valid UUID.' });
+        if (!id || typeof id !== 'string' || id.trim() === '') {
+            return res.status(400).json({ error: 'Invalid or missing job ID.' });
         }
 
         const deleted = await discardDeadLetterJob(id);
