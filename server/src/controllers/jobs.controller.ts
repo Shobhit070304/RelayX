@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { createJob, getJobById, listJobs } from '../services/jobs.service';
 import { getHandler, validatePayload } from '../workers/handlers/index';
+import { subscribeToJobEvents } from '../services/events.service';
 
 const MAX_ATTEMPTS_LIMIT = 25;
 
@@ -134,4 +135,34 @@ export async function getJobHandler(req: Request, res: Response) {
         console.error('Error fetching job:', err);
         return res.status(500).json({ error: 'Internal server error' });
     }
+}
+
+/**
+ * Server-Sent Events (SSE) endpoint: streams real-time job state transitions
+ * backed by Redis Pub/Sub directly to the dashboard with zero polling.
+ */
+export function streamJobsHandler(req: Request, res: Response) {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    // Initial connection acknowledgment
+    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+
+    // Stream events received via Redis Pub/Sub
+    const unsubscribe = subscribeToJobEvents((event) => {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+
+    // Heartbeat ping every 15 seconds to prevent browser/proxy connection drops
+    const pingInterval = setInterval(() => {
+        res.write(`: ping\n\n`);
+    }, 15000);
+
+    req.on('close', () => {
+        clearInterval(pingInterval);
+        unsubscribe();
+    });
 }

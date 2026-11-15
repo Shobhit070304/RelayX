@@ -156,3 +156,25 @@ export const relayApi = {
     return response.status === 200 || response.status === 204;
   },
 };
+
+export interface JobStreamEvent {
+  type:
+    | "connected"
+    | "job:created"
+    | "job:processing"
+    | "job:completed"
+    | "job:failed"
+    | "job:dead_letter"
+    | "job:retried"
+    | "job:discarded";
+  jobId?: string;
+  data?: Record<string, unknown>;
+  timestamp: string;
+}
+
+/**
+ * Returns the URL for Server-Sent Events (SSE) job streaming
+ */
+export function getEventsStreamUrl(): string {
+  return `${getBaseUrl()}/api/jobs/stream`;
+}

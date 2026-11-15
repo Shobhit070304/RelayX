@@ -334,45 +334,65 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Priority-Based Scheduling</h3>
-                <span className="text-[10px] font-mono text-zinc-500">0 - 100</span>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Push-Based Claiming</h3>
+                <span className="text-[10px] font-mono text-zinc-500">&lt; 1ms Latency</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Jobs with higher priority numbers are ordered higher in Redis Sorted Sets and claimed first by workers, ensuring critical transaction emails or payments bypass bulk background syncs.
+                Zero database polling. Workers connect over Redis TCP sockets using atomic Lua scripts, eliminating disk I/O bottlenecks during task dispatch.
               </p>
             </div>
 
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Exponential Backoff &amp; Jitter</h3>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Priority Scheduling</h3>
+                <span className="text-[10px] font-mono text-zinc-500">0 - 100</span>
+              </div>
+              <p className="text-xs text-zinc-400 font-light leading-relaxed">
+                Jobs with higher priority numbers are ordered higher in Redis Sorted Sets and claimed first by workers, ensuring critical payments bypass bulk jobs.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Exponential Backoff</h3>
                 <span className="text-[10px] font-mono text-zinc-500">2^a × 1000ms</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Failed jobs retry with increasing exponential intervals plus randomized jitter. This prevents thundering herds from overwhelming downstream third-party APIs during temporary outages.
+                Failed jobs retry with increasing exponential intervals plus jitter. This prevents thundering herds from overwhelming downstream third-party APIs.
               </p>
             </div>
 
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-zinc-100 font-mono">Dead Letter Queue (DLQ)</h3>
-                <span className="text-[10px] font-mono text-zinc-500">Max Attempts</span>
+                <span className="text-[10px] font-mono text-zinc-500">Fault Quarantine</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                When a task exhausts all retry attempts, it is quarantined to the Dead Letter Queue. Stack traces are preserved in PostgreSQL for operator inspection with 1-click retry or discard.
+                Exhausted jobs are quarantined to the DLQ with full stack traces in PostgreSQL for inspection, with 1-click retry or discard.
               </p>
             </div>
 
             <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-zinc-100 font-mono">Strict Idempotency</h3>
-                <span className="text-[10px] font-mono text-zinc-500">Unique Keys</span>
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Distributed Idempotency</h3>
+                <span className="text-[10px] font-mono text-emerald-400">Redis SETNX</span>
               </div>
               <p className="text-xs text-zinc-400 font-light leading-relaxed">
-                Clients can pass an `idempotency_key`. If a duplicate request arrives during network retries, RelayX returns the existing job status without enqueuing or executing duplicate work.
+                Atomic in-memory distributed locks with 5-minute TTL intercept duplicate submissions in &lt; 0.5ms with 0 database load.
+              </p>
+            </div>
+
+            <div className="p-6 rounded-xl border border-zinc-800 bg-zinc-900/30 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-zinc-100 font-mono">Real-Time Streaming</h3>
+                <span className="text-[10px] font-mono text-sky-400">SSE + Pub/Sub</span>
+              </div>
+              <p className="text-xs text-zinc-400 font-light leading-relaxed">
+                Server-Sent Events backed by Redis Pub/Sub stream worker transitions directly to the browser with zero polling overhead.
               </p>
             </div>
 

@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import axios from "axios";
 import Navbar from "@/components/Navbar";
-import { relayApi, StatsData, Job } from "@/lib/api";
+import { relayApi, StatsData, Job, JobStatus, JobStreamEvent, getEventsStreamUrl } from "@/lib/api";
 
 // Default valid payloads matching registered handlers in server/src/workers/handlers/index.ts
 const DEFAULT_PAYLOADS: Record<string, string> = {
@@ -53,6 +53,7 @@ export default function DashboardPage() {
   const [metaText, setMetaText] = useState<string>("Connecting to RelayX API...");
   const [loading, setLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [sseConnected, setSseConnected] = useState<boolean>(false);
 
   // Toast State
   const [toast, setToast] = useState<Toast | null>(null);
@@ -119,16 +120,102 @@ export default function DashboardPage() {
     }
   }, [activeStatus, searchQuery, currentPage, pageSize]);
 
+  // ── Initial Fetch & Resilient 15s Heartbeat Backup Sync ───────────────────
   useEffect(() => {
     const timer = setTimeout(() => {
       fetchDashboardData();
     }, 0);
-    const interval = setInterval(fetchDashboardData, 5000);
+    const interval = setInterval(fetchDashboardData, 15000);
     return () => {
       clearTimeout(timer);
       clearInterval(interval);
     };
   }, [fetchDashboardData]);
+
+  // ── Real-Time Job Streaming via Server-Sent Events (SSE) ──────────────────
+  useEffect(() => {
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(getEventsStreamUrl());
+
+      es.onopen = () => {
+        setSseConnected(true);
+      };
+
+      es.onmessage = (event) => {
+        if (!event.data) return;
+        try {
+          const parsed: JobStreamEvent = JSON.parse(event.data);
+          if (parsed.type === "connected") {
+            setSseConnected(true);
+            return;
+          }
+
+          // 1. In-place live table update without full table reload
+          if (parsed.jobId) {
+            setJobs((prev) =>
+              prev.map((j) => {
+                if (j.id === parsed.jobId) {
+                  const resolvedStatus =
+                    (parsed.data?.status as JobStatus) ||
+                    (parsed.type === "job:completed"
+                      ? "completed"
+                      : parsed.type === "job:processing"
+                      ? "processing"
+                      : parsed.type === "job:dead_letter"
+                      ? "dead_letter"
+                      : j.status);
+
+                  return {
+                    ...j,
+                    status: resolvedStatus,
+                    attempts: typeof parsed.data?.attempts === "number" ? parsed.data.attempts : j.attempts,
+                    last_error:
+                      typeof parsed.data?.last_error === "string"
+                        ? parsed.data.last_error
+                        : typeof parsed.data?.error === "string"
+                        ? parsed.data.error
+                        : j.last_error,
+                    updated_at: parsed.timestamp || j.updated_at,
+                  };
+                }
+                return j;
+              })
+            );
+          }
+
+          // 2. Prepend newly created job if viewing page 1 without an active search query
+          if (parsed.type === "job:created" && currentPage === 1 && !searchQuery.trim()) {
+            if (parsed.data && typeof parsed.data.id === "string") {
+              const newJob = parsed.data as unknown as Job;
+              setJobs((prev) => {
+                if (prev.some((j) => j.id === newJob.id)) return prev;
+                return [newJob, ...prev.slice(0, pageSize - 1)];
+              });
+              setTotalJobs((t) => t + 1);
+            }
+          }
+
+          // 3. Smooth background refresh of high-level stats counters
+          relayApi.getStats().then(setStats).catch(() => {});
+        } catch {
+          // Ignore heartbeats or malformed events
+        }
+      };
+
+      es.onerror = () => {
+        setSseConnected(false);
+      };
+    } catch {
+      // EventSource failed to instantiate or offline — status remains false
+    }
+
+    return () => {
+      if (es) {
+        es.close();
+      }
+    };
+  }, [currentPage, pageSize, searchQuery]);
 
   const handleManualRefresh = () => {
     setIsRefreshing(true);
@@ -458,8 +545,14 @@ export default function DashboardPage() {
 
           <div className="flex items-center gap-2.5 font-mono text-xs">
             <div className="flex items-center gap-2 text-neutral-400 bg-neutral-950 px-2.5 py-1 rounded border border-neutral-800">
-              <span className={`w-1.5 h-1.5 rounded-full ${metaText.includes("Offline") ? "bg-rose-500" : "bg-emerald-400 animate-pulse"}`} />
-              <span className="text-[11px]">{metaText}</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${metaText.includes("Offline") ? "bg-rose-500" : sseConnected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`} />
+              <span className="text-[11px]">
+                {metaText.includes("Offline")
+                  ? metaText
+                  : sseConnected
+                  ? `Live Stream (SSE) · ${metaText.replace("Live Sync · ", "")}`
+                  : metaText}
+              </span>
             </div>
 
             <button
@@ -924,7 +1017,10 @@ export default function DashboardPage() {
 
                 {/* Idempotency Key */}
                 <div className="space-y-1 pt-1 border-t border-neutral-800/80">
-                  <label className="text-[10px] text-neutral-300 block font-bold">Idempotency Key (Optional)</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] text-neutral-300 block font-bold">Idempotency Key (Optional)</label>
+                    <span className="text-[8px] text-emerald-400 font-mono">Redis SETNX Lock</span>
+                  </div>
                   <input
                     type="text"
                     value={idempotencyKey}
@@ -932,7 +1028,7 @@ export default function DashboardPage() {
                     placeholder="e.g. tx_order_8829"
                     className="w-full px-2.5 py-1 rounded-md bg-neutral-950 border border-neutral-800 text-white focus:outline-none focus:border-amber-500 text-xs"
                   />
-                  <span className="text-[8px] text-neutral-500">Duplicate requests return existing job without re-executing</span>
+                  <span className="text-[8px] text-neutral-500">Atomic memory lock prevents duplicate execution under concurrent bursts (5-min TTL)</span>
                 </div>
 
                 {/* Payload JSON with Error Simulation Toggle */}

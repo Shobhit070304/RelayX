@@ -1,8 +1,9 @@
 import { Queue, Job as BullJob } from 'bullmq';
 import { v4 } from 'uuid';
-import { redisConnectionOptions } from '../config/redis';
+import { redisConnectionOptions, redisClient } from '../config/redis';
 import { pool } from '../config/db';
 import { Job, JobStatus, CreateJobInput } from '../models/job.types';
+import { publishJobEvent } from './events.service';
 
 export const QUEUE_NAME = 'relayx-jobs';
 
@@ -70,27 +71,50 @@ export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDu
         delaySeconds = Math.round(delayMs / 1000);
     }
 
-    // 1. Dual-Layer: Check Idempotency in Database
+    // 1. Distributed Atomic Idempotency via Redis SETNX (Sub-millisecond memory lock)
+    let redisLockKey: string | null = null;
     if (input.idempotency_key) {
+        const cleanKey = input.idempotency_key.trim();
+        redisLockKey = `relayx:idempotency:${cleanKey}`;
         try {
+            // SET key jobId EX 300 NX (300-second / 5-minute atomic deduplication window)
+            const lockAcquired = await redisClient.set(redisLockKey, jobId, 'EX', 300, 'NX');
+            if (!lockAcquired) {
+                // Lock already held by a prior or concurrent request within 300 seconds
+                const existingJobId = await redisClient.get(redisLockKey);
+                if (existingJobId) {
+                    const existingJob = await getJobById(existingJobId);
+                    if (existingJob) {
+                        return { job: existingJob, isDuplicate: true };
+                    }
+                }
+                // Fallback check against PostgreSQL
+                const existingRes = await pool.query<Job>(
+                    `SELECT * FROM jobs WHERE idempotency_key = $1 LIMIT 1`,
+                    [cleanKey]
+                );
+                if (existingRes.rows.length > 0) {
+                    return { job: existingRes.rows[0], isDuplicate: true };
+                }
+            } else {
+                // Lock acquired. As a secondary check, verify if an older job already exists in Postgres
+                const existingRes = await pool.query<Job>(
+                    `SELECT * FROM jobs WHERE idempotency_key = $1 LIMIT 1`,
+                    [cleanKey]
+                );
+                if (existingRes.rows.length > 0) {
+                    await redisClient.set(redisLockKey, existingRes.rows[0].id, 'EX', 300);
+                    return { job: existingRes.rows[0], isDuplicate: true };
+                }
+            }
+        } catch (lockErr) {
+            console.warn('[jobs] Redis SETNX lock check failed, falling back to DB query:', lockErr);
             const existingRes = await pool.query<Job>(
-                `SELECT * FROM jobs WHERE idempotency_key = $1`,
-                [input.idempotency_key.trim()]
+                `SELECT * FROM jobs WHERE idempotency_key = $1 LIMIT 1`,
+                [cleanKey]
             );
             if (existingRes.rows.length > 0) {
-                return {
-                    job: existingRes.rows[0],
-                    isDuplicate: true,
-                };
-            }
-        } catch {
-            // If DB query fails, fallback to BullMQ idempotency check
-            const existingBull = await queue.getJob(jobId);
-            if (existingBull) {
-                return {
-                    job: await mapBullJobToJob(existingBull),
-                    isDuplicate: true,
-                };
+                return { job: existingRes.rows[0], isDuplicate: true };
             }
         }
     }
@@ -122,20 +146,38 @@ export async function createJob(input: CreateJobInput): Promise<{ job: Job; isDu
     }
 
     // 3. Fast Push to BullMQ for In-Memory Execution
-    const bullJob = await queue.add(input.type, payload, {
-        jobId,
-        priority: priority > 0 ? priority : undefined,
-        attempts: maxAttempts,
-        delay: delayMs,
-        backoff: {
-            type: 'exponential',
-            delay: 1000,
-        },
-        removeOnComplete: { count: 1000 },
-        removeOnFail: false,
-    });
+    let bullJob: BullJob;
+    try {
+        bullJob = await queue.add(input.type, payload, {
+            jobId,
+            priority: priority > 0 ? priority : undefined,
+            attempts: maxAttempts,
+            delay: delayMs,
+            backoff: {
+                type: 'exponential',
+                delay: 1000,
+            },
+            removeOnComplete: { count: 1000 },
+            removeOnFail: false,
+        });
+    } catch (bullErr) {
+        // If queueing fails, release the Redis lock so client can retry
+        if (redisLockKey) {
+            await redisClient.del(redisLockKey).catch(() => {});
+        }
+        throw bullErr;
+    }
 
     const finalJob = savedJob || await mapBullJobToJob(bullJob);
+
+    // 4. Stream real-time creation event via Redis Pub/Sub & SSE
+    publishJobEvent({
+        type: 'job:created',
+        jobId: finalJob.id,
+        data: finalJob as unknown as Record<string, unknown>,
+        timestamp: new Date().toISOString(),
+    }).catch(() => {});
+
     return {
         job: finalJob,
         isDuplicate: false,
@@ -290,6 +332,15 @@ export async function retryDeadLetterJob(id: string): Promise<Job | null> {
         });
     }
 
+    if (updatedJob) {
+        publishJobEvent({
+            type: 'job:retried',
+            jobId: updatedJob.id,
+            data: updatedJob as unknown as Record<string, unknown>,
+            timestamp: new Date().toISOString(),
+        }).catch(() => {});
+    }
+
     return updatedJob;
 }
 
@@ -304,6 +355,13 @@ export async function discardDeadLetterJob(id: string): Promise<boolean> {
     if (bullJob) {
         await bullJob.remove();
     }
+
+    publishJobEvent({
+        type: 'job:discarded',
+        jobId: id,
+        timestamp: new Date().toISOString(),
+    }).catch(() => {});
+
     return true;
 }
 
@@ -317,6 +375,13 @@ export async function dbMarkJobProcessing(jobId: string, attempts: number): Prom
     } catch {
         // Soft fail
     }
+
+    publishJobEvent({
+        type: 'job:processing',
+        jobId,
+        data: { status: 'processing', attempts },
+        timestamp: new Date().toISOString(),
+    }).catch(() => {});
 }
 
 export async function dbMarkJobCompleted(jobId: string): Promise<void> {
@@ -328,11 +393,18 @@ export async function dbMarkJobCompleted(jobId: string): Promise<void> {
     } catch {
         // Soft fail
     }
+
+    publishJobEvent({
+        type: 'job:completed',
+        jobId,
+        data: { status: 'completed' },
+        timestamp: new Date().toISOString(),
+    }).catch(() => {});
 }
 
 export async function dbMarkJobFailed(jobId: string, attempts: number, maxAttempts: number, errorMsg: string): Promise<void> {
+    const isTerminal = attempts >= maxAttempts;
     try {
-        const isTerminal = attempts >= maxAttempts;
         if (isTerminal) {
             await pool.query(
                 `UPDATE jobs
@@ -351,4 +423,16 @@ export async function dbMarkJobFailed(jobId: string, attempts: number, maxAttemp
     } catch {
         // Soft fail
     }
+
+    publishJobEvent({
+        type: isTerminal ? 'job:dead_letter' : 'job:failed',
+        jobId,
+        data: {
+            status: isTerminal ? 'dead_letter' : 'pending',
+            attempts,
+            max_attempts: maxAttempts,
+            last_error: errorMsg,
+        },
+        timestamp: new Date().toISOString(),
+    }).catch(() => {});
 }
