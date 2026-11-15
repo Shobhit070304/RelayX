@@ -33,11 +33,12 @@ It uses a **Dual-Layer Architecture**:
 
 ```
                       ┌─────────────────────────────────────────┐
-     POST /api/jobs   │             Express API                 │    GET /api/stats
-    ─────────────────▶│          (Backend Port: 5000)         │◀──────────────────
+     POST /api/jobs   │             Express API                 │    GET /api/jobs/stream (SSE)
+    ─────────────────▶│          (Backend Port: 5000)         │◀───────────────────────────────
                       └────────────┬──────────────────┬─────────┘
                                    │                  │
                 1. Dual-Write Push │                  │ 2. Audit Tracking Record
+                   (SETNX Guard)   │                  │    (Indexed SQL Ledger)
                                    ▼                  ▼
                          ┌──────────────────┐   ┌───────────────────────┐
                          │   Redis 7.0      │   │     PostgreSQL 16     │
@@ -48,13 +49,17 @@ It uses a **Dual-Layer Architecture**:
                          │ │  completed   │ │   │ │ payloads, errors  │ │
                          │ │    failed    │ │   │ │ indexes & history │ │
                          │ └──────────────┘ │   │ └───────────────────┘ │
-                         └────────┬─────────┘   └───────────▲───────────┘
+                         │ ┌──────────────┐ │   └───────────▲───────────┘
+                         │ │ Pub/Sub Bus  │ │               │
+                         │ └──────┬───────┘ │               │
+                         └────────┼─────────┘               │
                                   │                         │
                        3. Push to Free Worker               │ 4. Lifecycle Sync Hooks
-                                  ▼                         │    (processing/done/err)
+                          (Token Bucket Check)              │    (processing/done/err)
+                                  ▼                         │
                       ┌──────────────────────┐              │
                       │   BullMQ Worker(s)   ├──────────────┘
-                      │  (Stateless Node.js) │
+                      │  (Stateless Node.js) │──────▶ Redis PUBLISH relayx:events (SSE)
                       └──────────────────────┘
 ```
 
@@ -70,37 +75,27 @@ RelayX includes 3 in-depth engineering guides accessible directly in the web app
 
 ---
 
-## ⚙️ Port & Infrastructure Configuration
+## ⚙️ Cloud Infrastructure Configuration (Neon + Upstash)
 
-| Service                 | Host / Port             | Description                                              |
-| ----------------------- | ----------------------- | -------------------------------------------------------- |
-| **Backend Express API** | `http://localhost:5000` | REST API Server (`PORT=5000`)                            |
-| **Frontend Dashboard**  | `http://localhost:3000` | Next.js Interactive Dashboard (`PORT=3000`)              |
-| **Redis Broker**        | `localhost:6379`        | In-Memory BullMQ Queue Store                             |
-| **PostgreSQL Database** | `localhost:5432`        | Persistent Job Audit Ledger (`distributed_job_platform`) |
+RelayX is fully cloud-native and zero-docker:
 
----
-
-## 🛠️ Quick Start (Local Development)
-
-### 1. Start Infrastructure (PostgreSQL & Redis via Docker)
-
-`docker-compose.yml` runs the two core infrastructure services: **PostgreSQL 16** (persistent storage) and **Redis 7** (in-memory BullMQ broker):
-
-```bash
-# Start PostgreSQL (port 5432) and Redis (port 6379) in background
-docker compose up -d
-```
-
-To verify both containers are healthy:
-
-```bash
-docker compose ps
-```
+| Service | Provider | Configuration | Description |
+|---|---|---|---|
+| **Persistent SQL Ledger** | [Neon](https://neon.tech) | `DATABASE_URL` | Serverless PostgreSQL with auto-scaling & SSL |
+| **In-Memory Message Broker** | [Upstash](https://upstash.com) | `REDIS_URL` | Serverless Redis with sub-millisecond BullMQ push sockets |
+| **Backend Express API** | Node.js / Render | `PORT=5000` | REST API + embedded BullMQ Worker |
+| **Frontend Web Console** | Next.js / Vercel | `PORT=3000` | Real-time Mission Control Console |
 
 ---
 
-### 2. Start Backend Server & Worker (`port: 5000`)
+## 🛠️ Quick Start (Simple & Zero Docker)
+
+### 1. Set Up Free Cloud Keys (Neon & Upstash)
+
+1. **Neon PostgreSQL:** Create a free project at [neon.tech](https://neon.tech) and copy your connection string (`postgresql://...`).
+2. **Upstash Redis:** Create a free database at [upstash.com](https://upstash.com) and copy your Redis URL (`rediss://...`).
+
+### 2. Start Backend Server (`port: 5000`)
 
 ```bash
 # Navigate to server directory
@@ -109,15 +104,15 @@ cd server
 # Install backend dependencies
 npm install
 
-# Copy environment variables template
+# Copy environment template
 cp .env.example .env
+# Open .env and paste your DATABASE_URL (Neon) and REDIS_URL (Upstash)
 
-# Start Express API Server (Terminal 1)
+# Start API Server with embedded worker
 npm run dev
-
-# Start Background Worker Process (Terminal 2)
-npm run worker
 ```
+
+*(Note: With `START_WORKER=true` in `.env`, the BullMQ worker runs directly inside the API process — no second terminal needed!)*
 
 ---
 
@@ -164,11 +159,14 @@ This dispatches 450 curated tasks:
 
 ### Jobs API (`/api/jobs`)
 
-| Method | Endpoint                                   | Description                                                         |
-| ------ | ------------------------------------------ | ------------------------------------------------------------------- |
-| `POST` | `/api/jobs`                                | Enqueue a new background job                                        |
-| `GET`  | `/api/jobs?status=&search=&limit=&offset=` | List queue jobs (filterable by status and global search, paginated) |
-| `GET`  | `/api/jobs/:id`                            | Fetch single job metadata, payload, and error trace by ID           |
+| Method   | Endpoint                                   | Description                                                         |
+| -------- | ------------------------------------------ | ------------------------------------------------------------------- |
+| `POST`   | `/api/jobs`                                | Enqueue a new background job (supports SETNX idempotency & cron)    |
+| `GET`    | `/api/jobs?status=&search=&limit=&offset=` | List queue jobs (filterable by status and global search, paginated) |
+| `GET`    | `/api/jobs/:id`                            | Fetch single job metadata, payload, and error trace by ID           |
+| `GET`    | `/api/jobs/stream`                         | Real-time Server-Sent Events (SSE) job status streaming endpoint    |
+| `GET`    | `/api/jobs/recurring`                      | List active BullMQ recurring (Cron) schedulers from Redis           |
+| `DELETE` | `/api/jobs/recurring/:key`                 | Unschedule and remove an active BullMQ cron scheduler               |
 
 #### Dispatch Job Example:
 
@@ -182,7 +180,8 @@ Content-Type: application/json
   "priority": 10,
   "max_attempts": 3,
   "delay_seconds": 10,
-  "idempotency_key": "unique_tx_109283"
+  "idempotency_key": "unique_tx_109283",
+  "cron": "*/5 * * * *"
 }
 ```
 
@@ -194,12 +193,13 @@ Content-Type: application/json
 | `POST`   | `/api/dead-letter/:id/retry`      | Re-queue a DLQ job (resets attempts and moves back to waiting) |
 | `DELETE` | `/api/dead-letter/:id`            | Permanently discard a DLQ job from Redis                       |
 
-### Telemetry & Stats
+### Telemetry & Rate Limiting
 
-| Method | Endpoint     | Description                                                              |
-| ------ | ------------ | ------------------------------------------------------------------------ |
-| `GET`  | `/api/stats` | Queue metrics, active counts, throughput, and success rates              |
-| `GET`  | `/health`    | Server and Redis health check (`{"status": "ok", "redis": "connected"}`) |
+| Method | Endpoint            | Description                                                              |
+| ------ | ------------------- | ------------------------------------------------------------------------ |
+| `GET`  | `/api/stats`        | System metrics: active counts, throughput aggregations, and success rate |
+| `GET`  | `/api/rate-limits`  | Configured token-bucket limits per job type                              |
+| `GET`  | `/health`           | Server and Redis health check (`{"status": "ok", "redis": "connected"}`) |
 
 ---
 

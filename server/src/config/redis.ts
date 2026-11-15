@@ -2,11 +2,14 @@ import { ConnectionOptions } from 'bullmq';
 import Redis from 'ioredis';
 import { env } from './env';
 
+const isTls = Boolean(env.REDIS_URL && env.REDIS_URL.startsWith('rediss://'));
+
 export const redisConnectionOptions: ConnectionOptions = env.REDIS_URL
     ? {
         url: env.REDIS_URL,
         maxRetriesPerRequest: null,
         enableReadyCheck: false,
+        tls: isTls ? { rejectUnauthorized: false } : undefined,
     }
     : {
         host: env.REDIS_HOST,
@@ -18,7 +21,11 @@ export const redisConnectionOptions: ConnectionOptions = env.REDIS_URL
 
 // Shared standalone ioredis client for health checks / ping
 export const redisClient = env.REDIS_URL
-    ? new Redis(env.REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: false })
+    ? new Redis(env.REDIS_URL, {
+        maxRetriesPerRequest: null,
+        enableReadyCheck: false,
+        tls: isTls ? { rejectUnauthorized: false } : undefined,
+    })
     : new Redis({
         host: env.REDIS_HOST,
         port: env.REDIS_PORT,

@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import Navbar from "@/components/Navbar";
+import AnimatedArchitecture from "@/components/AnimatedArchitecture";
 
 interface SimEvent {
   step: string;
@@ -256,6 +257,9 @@ export default function LandingPage() {
               Clear separation between execution velocity and state durability.
             </p>
           </div>
+
+          {/* Interactive Animated Pipeline Circuit Visualizer */}
+          <AnimatedArchitecture />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             

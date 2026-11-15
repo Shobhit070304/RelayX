@@ -2,18 +2,24 @@ import { Pool } from 'pg';
 import { env } from './env';
 
 const isNeon = env.DATABASE_URL.includes('neon.tech');
+const isRender = env.DATABASE_URL.includes('render.com');
 const requiresSsl =
     env.DATABASE_SSL ||
     isNeon ||
+    isRender ||
     env.DATABASE_URL.includes('sslmode=require');
 
-export const pool = new Pool({
-    connectionString: env.DATABASE_URL,
-    ssl: requiresSsl ? { rejectUnauthorized: false } : false,
-    max: 15,
-    idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000,
-});
+export const pool = new Pool(
+    env.DATABASE_URL
+        ? {
+            connectionString: env.DATABASE_URL,
+            ssl: requiresSsl ? { rejectUnauthorized: false } : false,
+            max: 15,
+            idleTimeoutMillis: 30000,
+            connectionTimeoutMillis: 5000,
+        }
+        : undefined
+);
 
 pool.on('error', (err) => {
     console.error('[postgres] Unexpected client error:', err.message);
@@ -21,7 +27,7 @@ pool.on('error', (err) => {
 
 export async function initDatabase(): Promise<void> {
     if (!env.DATABASE_URL) {
-        console.warn('[postgres] No DATABASE_URL configured. Database tracking skipped.');
+        console.warn('[postgres] No DATABASE_URL configured in .env. Running in BullMQ in-memory mode.');
         return;
     }
 
@@ -51,10 +57,15 @@ export async function initDatabase(): Promise<void> {
                 );
 
                 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS cron_expression VARCHAR(64) DEFAULT NULL;
+                ALTER TABLE jobs ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ DEFAULT NULL;
+                ALTER TABLE jobs ADD COLUMN IF NOT EXISTS dead_lettered_at TIMESTAMPTZ DEFAULT NULL;
+                ALTER TABLE jobs ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128) DEFAULT NULL;
 
                 CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(queue);
                 CREATE INDEX IF NOT EXISTS idx_jobs_idempotency ON jobs(idempotency_key);
+                CREATE INDEX IF NOT EXISTS idx_jobs_completed_at ON jobs(completed_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_jobs_dead_lettered_at ON jobs(dead_lettered_at DESC);
             `);
             console.log('[postgres] Database schema initialized successfully.');
         } finally {

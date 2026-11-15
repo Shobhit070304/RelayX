@@ -155,11 +155,11 @@ export function streamJobsHandler(req: Request, res: Response) {
     res.flushHeaders?.();
 
     // Initial connection acknowledgment
-    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+    res.write(`id: ${Date.now()}\ndata: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
 
     // Stream events received via Redis Pub/Sub
     const unsubscribe = subscribeToJobEvents((event) => {
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        res.write(`id: ${Date.now()}\ndata: ${JSON.stringify(event)}\n\n`);
     });
 
     // Heartbeat ping every 15 seconds to prevent browser/proxy connection drops

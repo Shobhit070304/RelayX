@@ -16,7 +16,6 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@types/pg": "^8.23.1",
     "bullmq": "^6.7.6",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
@@ -29,6 +28,7 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^25.9.8",
+    "@types/pg": "^8.23.1",
     "@types/uuid": "^10.0.0",
     "ts-node-dev": "^2.0.0",
     "typescript": "^6.0.3"

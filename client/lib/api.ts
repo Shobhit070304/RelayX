@@ -14,8 +14,10 @@ export interface Job {
   available_at: string;
   last_error?: string | null;
   started_at?: string | null;
+  completed_at?: string | null;
   dead_lettered_at?: string | null;
   idempotency_key?: string | null;
+  cron_expression?: string | null;
   created_at: string;
   updated_at: string;
 }

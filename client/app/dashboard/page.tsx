@@ -26,6 +26,7 @@ interface ResponseDetails {
   durationMs: number;
   data: unknown;
   isError: boolean;
+  isReplay?: boolean;
 }
 
 interface Toast {
@@ -58,6 +59,7 @@ export default function DashboardPage() {
   const [totalJobs, setTotalJobs] = useState<number>(0);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
+  const [searchInput, setSearchInput] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [metaText, setMetaText] = useState<string>("Connecting to RelayX API...");
   const [loading, setLoading] = useState<boolean>(true);
@@ -92,6 +94,20 @@ export default function DashboardPage() {
   const [copiedPayload, setCopiedPayload] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<boolean>(false);
 
+  // 300ms Debounce for Search Query Input
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInput);
+      setCurrentPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // Fetch static rate limit configurations once on initial mount
+  useEffect(() => {
+    relayApi.getRateLimits().then(setRateLimits).catch(() => {});
+  }, []);
+
   const showToast = useCallback((type: "success" | "error" | "info", title: string, message: string, jobId?: string) => {
     const toastObj: Toast = { id: createToastId(), type, title, message, jobId };
     setToast(toastObj);
@@ -109,7 +125,7 @@ export default function DashboardPage() {
   // Fetch Dashboard Stats & Jobs using API Service
   const fetchDashboardData = useCallback(async () => {
     try {
-      const [statsData, jobsData, recurringData, limitsData] = await Promise.all([
+      const [statsData, jobsData, recurringData] = await Promise.all([
         relayApi.getStats(),
         relayApi.getJobs({
           status: activeStatus || undefined,
@@ -118,14 +134,12 @@ export default function DashboardPage() {
           offset: (currentPage - 1) * pageSize,
         }),
         relayApi.getRecurringJobs().catch(() => []),
-        relayApi.getRateLimits().catch(() => ({})),
       ]);
 
       setStats(statsData);
       setJobs(jobsData.jobs);
       setTotalJobs(jobsData.total);
       setRecurringJobs(recurringData);
-      setRateLimits(limitsData);
       setMetaText(`Live Sync · ${new Date().toLocaleTimeString()}`);
       setLoading(false);
       setIsRefreshing(false);
@@ -169,6 +183,17 @@ export default function DashboardPage() {
 
           // 1. In-place live table update without full table reload
           if (parsed.jobId) {
+            // Check for rate limiter throttling notification
+            if (parsed.data && typeof parsed.data === "object" && (parsed.data as { rateLimited?: boolean }).rateLimited) {
+              const throttledMs = (parsed.data as { throttledMs?: number }).throttledMs || 1000;
+              showToast(
+                "info",
+                "⚡ Token Bucket Active",
+                `Job ${parsed.jobId.slice(0, 8)}… throttled for ${throttledMs}ms to honor throughput limits.`,
+                parsed.jobId
+              );
+            }
+
             setJobs((prev) =>
               prev.map((j) => {
                 if (j.id === parsed.jobId) {
@@ -200,8 +225,13 @@ export default function DashboardPage() {
             );
           }
 
-          // 2. Prepend newly created job if viewing page 1 without an active search query
-          if (parsed.type === "job:created" && currentPage === 1 && !searchQuery.trim()) {
+          // 2. Prepend newly created job only if viewing pending/all on page 1 without search filter
+          if (
+            parsed.type === "job:created" &&
+            (!activeStatus || activeStatus === "pending") &&
+            currentPage === 1 &&
+            !searchQuery.trim()
+          ) {
             if (parsed.data && typeof parsed.data.id === "string") {
               const newJob = parsed.data as unknown as Job;
               setJobs((prev) => {
@@ -231,7 +261,7 @@ export default function DashboardPage() {
         es.close();
       }
     };
-  }, [currentPage, pageSize, searchQuery]);
+  }, [currentPage, pageSize, searchQuery, activeStatus, showToast]);
 
   const handleManualRefresh = () => {
     setIsRefreshing(true);
@@ -336,6 +366,7 @@ export default function DashboardPage() {
         durationMs,
         data: createdJob,
         isError: false,
+        isReplay,
       });
 
       showToast(
@@ -378,6 +409,7 @@ export default function DashboardPage() {
         durationMs,
         data,
         isError: true,
+        isReplay: false,
       });
 
       showToast("error", "Dispatch Failed", errorMsg);
@@ -399,6 +431,12 @@ export default function DashboardPage() {
         data: job,
         isError: false,
       });
+
+      // Instantly remove from DLQ table view if active filter is dead_letter
+      if (activeStatus === "dead_letter") {
+        setJobs((prev) => prev.filter((j) => j.id !== id));
+        setTotalJobs((t) => Math.max(0, t - 1));
+      }
 
       showToast("success", "🔄 Job Re-queued", `Job ${id.slice(0, 8)}… moved back to PENDING.`, id);
       fetchDashboardData();
@@ -430,6 +468,10 @@ export default function DashboardPage() {
         isError: false,
       });
 
+      // Instantly remove from local jobs view
+      setJobs((prev) => prev.filter((j) => j.id !== id));
+      setTotalJobs((t) => Math.max(0, t - 1));
+
       showToast("info", "🗑️ Job Discarded", `Job ${id.slice(0, 8)}… removed permanently.`);
       fetchDashboardData();
     } catch (err: unknown) {
@@ -455,6 +497,34 @@ export default function DashboardPage() {
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : "Failed to cancel scheduler";
       showToast("error", "Cancel Failed", errorMsg);
+    }
+  };
+
+  // Trigger Immediate One-Off Instance of Recurring Job
+  const handleRunRecurringNow = async (name: string) => {
+    try {
+      let payload: Record<string, unknown> = {};
+      if (DEFAULT_PAYLOADS[name]) {
+        try {
+          payload = JSON.parse(DEFAULT_PAYLOADS[name]);
+        } catch {
+          payload = {};
+        }
+      }
+      const result = await relayApi.createJob({
+        type: name,
+        payload,
+      });
+      showToast(
+        "success",
+        "🚀 Triggered Immediately",
+        `Manual one-off instance of "${name}" enqueued (Job: ${result.job?.id?.slice(0, 8)}…).`,
+        result.job?.id
+      );
+      fetchDashboardData();
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : "Failed to trigger instant job";
+      showToast("error", "Trigger Failed", errorMsg);
     }
   };
 
@@ -601,6 +671,17 @@ export default function DashboardPage() {
               <span className="text-[11px]">Sync Now</span>
             </button>
           </div>
+        </div>
+
+        {/* ── Section Header: Telemetry & Metrics Strip ─────────────────────── */}
+        <div className="flex items-center justify-between pt-1">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-sm shadow-emerald-400/50" />
+            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-200">
+              System Telemetry &amp; Throughput Metrics
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono text-neutral-500">Real-time DB aggregate &amp; BullMQ status</span>
         </div>
 
         {/* ── 1. Top Metrics Strip (7 Stat Boxes with Times New Roman Numerals) ── */}
@@ -951,6 +1032,17 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {/* ── Section Header: Job Dispatch Studio & Queue Workspace ────────── */}
+        <div className="flex items-center justify-between pt-3 pb-0.5 border-t border-neutral-800/80">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-400 shadow-sm shadow-amber-400/50" />
+            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-neutral-200">
+              Operations Control: Dispatch Studio &amp; Cluster Queue
+            </h2>
+          </div>
+          <span className="text-[10px] font-mono text-neutral-500">Dual-plane: Dispatch Left · Explore Right</span>
+        </div>
+
         {/* ── 3. Side-by-Side Structured Workspace (Dispatch Studio LEFT, Queue Explorer RIGHT) ── */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           
@@ -1170,6 +1262,11 @@ export default function DashboardPage() {
                     }`}>
                       HTTP {fullResponse.status} {fullResponse.statusText}
                     </span>
+                    {fullResponse.isReplay && (
+                      <span className="px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-950/90 text-amber-300 border border-amber-600 flex items-center gap-1 shadow-sm">
+                        <span>♻️</span> IDEMPOTENT REPLAY
+                      </span>
+                    )}
                     <span className="text-[9px] text-neutral-500">{fullResponse.durationMs}ms</span>
                   </div>
 
@@ -1218,13 +1315,22 @@ export default function DashboardPage() {
                           Next: {r.next ? new Date(r.next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'calculating...'}
                         </div>
                       </div>
-                      <button
-                        onClick={() => handleRemoveRecurring(r.key)}
-                        title="Unschedule recurring task"
-                        className="px-2 py-1 rounded bg-rose-950/60 border border-rose-800 text-rose-300 hover:bg-rose-900 text-[10px] transition shrink-0"
-                      >
-                        ✕ Stop
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => handleRunRecurringNow(r.name)}
+                          title="Trigger an immediate one-off execution"
+                          className="px-2 py-1 rounded bg-sky-950/80 border border-sky-700 text-sky-200 hover:bg-sky-900 text-[10px] transition font-bold"
+                        >
+                          ▶ Run Now
+                        </button>
+                        <button
+                          onClick={() => handleRemoveRecurring(r.key)}
+                          title="Unschedule recurring task"
+                          className="px-2 py-1 rounded bg-rose-950/60 border border-rose-800 text-rose-300 hover:bg-rose-900 text-[10px] transition"
+                        >
+                          ✕ Stop
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1258,18 +1364,24 @@ export default function DashboardPage() {
                 ))}
               </div>
 
-              {/* Search Box */}
-              <div className="w-full sm:w-48">
+              {/* Search Box with 300ms Debounce */}
+              <div className="w-full sm:w-48 relative">
                 <input
                   type="text"
                   placeholder="Filter UUID / type..."
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setCurrentPage(1);
-                  }}
-                  className="w-full px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-amber-500"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  className="w-full px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-amber-500 pr-6"
                 />
+                {searchInput && (
+                  <button
+                    onClick={() => setSearchInput("")}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white text-[10px]"
+                    title="Clear filter"
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1563,10 +1675,22 @@ export default function DashboardPage() {
                       <span className="text-neutral-500 block text-[8px]">Started At:</span>
                       <span className="text-neutral-300">{inspectedJob.started_at ? fmtTime(inspectedJob.started_at) : "Not started"}</span>
                     </div>
+                    {inspectedJob.completed_at && (
+                      <div className="p-2 rounded bg-emerald-950/30 border border-emerald-800 col-span-2 sm:col-span-3">
+                        <span className="text-emerald-400 block text-[8px] font-bold">Completed At:</span>
+                        <span className="text-emerald-200">{fmtTime(inspectedJob.completed_at)}</span>
+                      </div>
+                    )}
                     {inspectedJob.dead_lettered_at && (
                       <div className="p-2 rounded bg-rose-950/30 border border-rose-800 col-span-2 sm:col-span-3">
                         <span className="text-rose-400 block text-[8px]">Dead Lettered At:</span>
                         <span className="text-rose-200">{fmtTime(inspectedJob.dead_lettered_at)}</span>
+                      </div>
+                    )}
+                    {inspectedJob.cron_expression && (
+                      <div className="p-2 rounded bg-sky-950/30 border border-sky-800 col-span-2 sm:col-span-3">
+                        <span className="text-sky-400 block text-[8px] font-bold">Cron Schedule Pattern:</span>
+                        <code className="text-sky-200 text-[10px] font-mono">{inspectedJob.cron_expression}</code>
                       </div>
                     )}
                     {inspectedJob.idempotency_key && (

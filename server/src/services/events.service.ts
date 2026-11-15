@@ -69,3 +69,17 @@ export function subscribeToJobEvents(listener: (event: JobStreamEvent) => void):
         localEmitter.off('job_event', listener);
     };
 }
+
+/**
+ * Gracefully close the Redis subscriber connection during shutdown
+ */
+export async function closeEventSubscriber(): Promise<void> {
+    if (subscriber) {
+        try {
+            await subscriber.quit();
+            console.log('[events] Redis subscriber connection closed cleanly');
+        } catch (err) {
+            console.warn('[events] Error closing Redis subscriber:', err);
+        }
+    }
+}

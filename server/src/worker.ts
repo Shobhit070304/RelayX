@@ -5,13 +5,15 @@ import { env, validateEnv } from './config/env';
 validateEnv();
 
 import { Worker, Job as BullJob } from 'bullmq';
-import { redisConnectionOptions } from './config/redis';
+import { redisConnectionOptions, redisClient } from './config/redis';
+import { pool } from './config/db';
 import {
     QUEUE_NAME,
     dbMarkJobProcessing,
     dbMarkJobCompleted,
     dbMarkJobFailed,
 } from './services/jobs.service';
+import { publishJobEvent } from './services/events.service';
 import { consumeRateLimitToken } from './services/rate-limiter.service';
 import { getHandler } from './workers/handlers';
 import { Job } from './models/job.types';
@@ -69,6 +71,17 @@ const worker = new Worker(
                 `[rate-limiter] Rate limit exceeded for "${bullJob.name}" ` +
                 `(${rateCheck.current}/${rateCheck.limit} in 1s). Throttling execution for ${rateCheck.retryAfterMs}ms...`
             );
+            publishJobEvent({
+                type: 'job:processing',
+                jobId: relayJob.id,
+                data: {
+                    status: 'processing',
+                    rateLimited: true,
+                    throttledMs: rateCheck.retryAfterMs,
+                    jobType: bullJob.name,
+                },
+                timestamp: new Date().toISOString(),
+            }).catch(() => {});
             await sleep(rateCheck.retryAfterMs);
         }
 
@@ -110,7 +123,9 @@ async function shutdown(signal: string) {
     console.log(`[worker] ${signal} received — closing BullMQ worker gracefully`);
     try {
         await worker.close();
-        console.log('[worker] All in-flight jobs drained and worker closed cleanly');
+        await redisClient.quit();
+        await pool.end();
+        console.log('[worker] All in-flight jobs drained, pools closed cleanly');
     } catch (err) {
         console.error('[worker] Error during worker shutdown:', err);
     }

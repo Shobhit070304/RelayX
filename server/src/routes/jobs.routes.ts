@@ -15,7 +15,7 @@ router.post('/jobs', createJobHandler);
 router.get('/jobs', listJobsHandler);
 router.get('/jobs/stream', streamJobsHandler);
 router.get('/jobs/recurring', listRecurringJobsHandler);
-router.delete('/jobs/recurring/:key(*)', removeRecurringJobHandler);
+router.delete('/jobs/recurring/{*key}', removeRecurringJobHandler);
 router.get('/rate-limits', getRateLimitsHandler);
 router.get('/jobs/:id', getJobHandler);
 

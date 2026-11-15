@@ -1,5 +1,5 @@
 import express from 'express';
-import jobsRouter from './routes/jobs.route';
+import jobsRouter from './routes/jobs.routes';
 import deadLetterRouter from './routes/dead-letter.routes';
 import statsRouter from './routes/stats.routes';
 import cors from 'cors';
