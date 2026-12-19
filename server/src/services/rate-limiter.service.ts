@@ -7,8 +7,8 @@ export interface RateLimitConfig {
 }
 
 /**
- * Per-job-type rate limit configurations
- * Protects downstream third-party APIs (e.g. SMTP/SendGrid, image processors) from rate-limit throttling (HTTP 429)
+ * Per-job-type rate limit configurations.
+ * Protects downstream third-party APIs and worker CPU from overload.
  */
 export const JOB_RATE_LIMITS: Record<string, RateLimitConfig> = {
     send_email: {
@@ -21,40 +21,58 @@ export const JOB_RATE_LIMITS: Record<string, RateLimitConfig> = {
         windowSeconds: 1,
         description: '10 requests/sec — Prevents worker CPU saturation during parallel image resizing',
     },
+    send_webhook: {
+        max: 10,
+        windowSeconds: 1,
+        description: '10 requests/sec — Protects webhook target endpoints from burst traffic',
+    },
 };
 
-/**
- * Sliding window token-bucket rate limiter implemented over Redis atomic primitives.
- * Checks and increments the execution counter for the specified job type.
- */
-export async function consumeRateLimitToken(jobType: string): Promise<{
+// Atomic fixed-window counter with guaranteed TTL via Redis Lua script (no INCR/EXPIRE race condition)
+const RATE_LIMIT_LUA = `
+local current = redis.call("INCR", KEYS[1])
+local windowMs = tonumber(ARGV[1])
+if current == 1 then
+    redis.call("PEXPIRE", KEYS[1], windowMs)
+end
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl < 0 then
+    redis.call("PEXPIRE", KEYS[1], windowMs)
+    ttl = windowMs
+end
+return { current, ttl }
+`;
+
+export interface RateLimitResult {
     allowed: boolean;
     current: number;
     limit: number;
     retryAfterMs: number;
-}> {
+}
+
+/**
+ * Checks and increments the execution counter for the specified job type atomically in Redis.
+ */
+export async function consumeRateLimitToken(jobType: string): Promise<RateLimitResult> {
     const config = JOB_RATE_LIMITS[jobType];
     if (!config) {
         return { allowed: true, current: 0, limit: Infinity, retryAfterMs: 0 };
     }
 
     const key = `relayx:ratelimit:${jobType}`;
+    const windowMs = config.windowSeconds * 1000;
 
     try {
-        const current = await redisClient.incr(key);
-        if (current === 1) {
-            // First token consumed in this window: bind TTL
-            await redisClient.expire(key, config.windowSeconds);
-        }
+        const result = (await redisClient.eval(RATE_LIMIT_LUA, 1, key, String(windowMs))) as [number, number];
+        const current = Number(result[0]);
+        const ttlMs = Number(result[1]);
 
         if (current > config.max) {
-            const ttl = await redisClient.ttl(key);
-            const retryAfterMs = Math.max(100, (ttl > 0 ? ttl : config.windowSeconds) * 1000);
             return {
                 allowed: false,
                 current,
                 limit: config.max,
-                retryAfterMs,
+                retryAfterMs: Math.max(100, ttlMs > 0 ? ttlMs : windowMs),
             };
         }
 

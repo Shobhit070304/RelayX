@@ -1,42 +1,36 @@
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
+import { RelayXLogo } from "@/components/Navbar";
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-[#09090b] text-zinc-200 font-sans selection:bg-zinc-800 selection:text-white">
-      <div className="max-w-md w-full rounded-xl border border-zinc-800 bg-zinc-900/70 p-6 space-y-4 text-center backdrop-blur-md shadow-2xl">
-        <div className="flex items-center justify-center gap-2">
-          <Image src="/logo.svg" alt="RelayX" width={24} height={24} className="h-6 w-auto" />
-          <span className="font-tnr text-lg font-bold text-zinc-100">RelayX</span>
+    <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-[#fffbf2] text-[#1a1a1a]">
+      <div className="max-w-md w-full rounded-2xl border-2 border-[#1a1a1a] bg-[#fffdf7] p-8 space-y-5 text-center shadow-[6px_6px_0_#1a1a1a]">
+        <div className="flex justify-center">
+          <RelayXLogo />
         </div>
 
-        <div className="space-y-1">
-          <div className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest font-bold">
-            404 — Not Found
-          </div>
-          <h1 className="font-tnr text-2xl font-bold text-zinc-100">Route Does Not Exist</h1>
-          <p className="text-xs text-zinc-400 font-light leading-relaxed">
-            The page or resource you requested could not be located in the RelayX platform.
+        <div className="space-y-2">
+          <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#9c6f3c]">
+            404 · A little off the queue
+          </p>
+          <h1 className="font-display text-3xl font-bold text-[#1a1a1a]">
+            This route doesn&apos;t lead anywhere.
+          </h1>
+          <p className="text-sm text-[#5d5b54] leading-relaxed">
+            Let&apos;s get you back to somewhere useful.
           </p>
         </div>
 
-        <div className="pt-2 flex items-center justify-center gap-2.5 text-xs">
-          <Link
-            href="/"
-            className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 transition"
-          >
+        <div className="pt-1 flex items-center justify-center gap-3">
+          <Link href="/" className="btn-secondary !min-h-[42px] !px-4">
             ← Home
           </Link>
-          <Link
-            href="/dashboard"
-            className="px-4 py-2 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 font-semibold transition shadow-sm"
-          >
-            Open Dashboard →
+          <Link href="/dashboard" className="btn-primary !min-h-[42px] !px-4">
+            Open Console →
           </Link>
         </div>
       </div>
     </div>
   );
 }
-

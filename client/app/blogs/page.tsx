@@ -1,95 +1,74 @@
 import React from "react";
 import Link from "next/link";
-import Navbar from "@/components/Navbar";
+import Navbar, { RelayXLogo } from "@/components/Navbar";
 import { BLOGS } from "@/lib/blogs";
 
 export default function BlogsIndexPage() {
   return (
-    <div className="relative min-h-screen bg-[#09090b] text-zinc-100 overflow-x-hidden font-sans selection:bg-zinc-800 selection:text-white">
-      {/* ── Fixed Clean Navbar ──────────────────────────────────────────────── */}
+    <div className="min-h-screen flex flex-col bg-[#fffbf2] text-[#1a1a1a]">
       <Navbar />
 
-      {/* ── Main Container (Clean Zinc Engineering Log) ────────────────────── */}
-      <main className="relative z-10 max-w-4xl mx-auto pt-20 sm:pt-24 pb-16 px-4 sm:px-6 space-y-8">
-        
-        {/* Header Section */}
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between text-xs font-mono">
-            <span className="text-zinc-400 font-bold uppercase tracking-wider">
-              ENGINEERING LOG
-            </span>
-            <span className="text-zinc-500">
-              {BLOGS.length} entries · ed. 2026
-            </span>
+      <main className="flex-1 max-w-[920px] w-full mx-auto px-5 sm:px-8 pt-14 pb-20 space-y-10">
+        <section className="space-y-3 border-b border-[#dcd6ca] pb-8">
+          <div className="flex items-center justify-between text-xs font-extrabold tracking-[0.12em] uppercase text-[#9c6f3c]">
+            <span>Engineering Notes</span>
+            <span className="font-mono text-[#776f62]">{BLOGS.length} articles</span>
           </div>
 
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100">
-            Architecture Write-ups &amp; Deep Dives
+          <h1 className="font-display text-3xl sm:text-5xl font-bold text-[#1a1a1a]">
+            How RelayX works under the hood.
           </h1>
-          <p className="text-xs sm:text-sm text-zinc-400 font-light max-w-2xl leading-relaxed">
-            Technical notes on relational row-level locking, in-memory event loops, and our journey building RelayX&apos;s dual-layer engine.
+          <p className="text-base text-[#5d5b54] max-w-2xl leading-relaxed">
+            Clear, plain-English write-ups on why SQL queues struggle at scale, how BullMQ uses Redis memory, and how our dual-layer design keeps both speed and history.
           </p>
         </section>
 
-        {/* ── Articles List ──────────────────────────────────────────────────── */}
-        <section className="divide-y divide-zinc-800/80 border-t border-b border-zinc-800/80">
-          {BLOGS.map((blog, idx) => {
-            const num = `0${idx + 1}`;
-            return (
-              <article
-                key={blog.slug}
-                className="py-7 group space-y-2.5"
-              >
-                {/* Meta Row: 01 | Category Badge | Date | Read Time */}
-                <div className="flex items-center gap-3 text-xs font-mono">
-                  <span className="text-zinc-500 font-bold">{num}</span>
-                  <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider bg-zinc-900 text-zinc-300 border border-zinc-700/80">
-                    {blog.category}
-                  </span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="text-zinc-400 text-[11px]">{blog.date}</span>
-                  <span className="text-zinc-600">·</span>
-                  <span className="text-zinc-400 text-[11px]">{blog.readTime}</span>
-                </div>
+        <section className="space-y-6">
+          {BLOGS.map((blog, idx) => (
+            <article
+              key={blog.slug}
+              className="bg-[#fffdf7] border-[1.5px] border-[#d5cebe] hover:border-[#1a1a1a] rounded-2xl p-6 sm:p-8 transition shadow-[3px_3px_0_#e5ddca] space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#625f58]">
+                <span className="font-extrabold text-[#1a1a1a]">0{idx + 1}</span>
+                <span className="px-2.5 py-0.5 rounded bg-[#ffead9] border border-[#ebc4a9] text-[#8d361a] font-sans font-extrabold">
+                  {blog.category}
+                </span>
+                <span>·</span>
+                <span>{blog.date}</span>
+                <span>·</span>
+                <span>{blog.readTime}</span>
+              </div>
 
-                {/* Article Headline */}
-                <h2 className="text-lg sm:text-xl font-bold text-zinc-100 tracking-tight group-hover:text-white transition-colors">
-                  <Link href={`/blogs/${blog.slug}`}>
-                    {blog.title}
-                  </Link>
-                </h2>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-[#1a1a1a]">
+                <Link href={`/blogs/${blog.slug}`} className="hover:text-[#b73c14] transition-colors">
+                  {blog.title}
+                </Link>
+              </h2>
 
-                {/* Excerpt */}
-                <p className="text-xs sm:text-sm text-zinc-400 font-light leading-relaxed max-w-3xl">
-                  {blog.summary}
-                </p>
+              <p className="text-sm sm:text-base text-[#5d5b54] leading-relaxed">
+                {blog.summary}
+              </p>
 
-                {/* Author Signature & Read Link */}
-                <div className="flex items-center justify-between pt-1.5 text-xs font-mono">
-                  <span className="text-zinc-400 text-[11px]">
-                    Shobhit Sharma
-                  </span>
-                  <Link
-                    href={`/blogs/${blog.slug}`}
-                    className="text-zinc-300 group-hover:text-white font-semibold flex items-center gap-1 transition"
-                  >
-                    <span>Read Article</span>
-                    <span className="transition-transform group-hover:translate-x-1">→</span>
-                  </Link>
-                </div>
-              </article>
-            );
-          })}
+              <div className="pt-2 flex items-center justify-between text-xs font-bold">
+                <span className="text-[#776f62]">By Shobhit Sharma</span>
+                <Link
+                  href={`/blogs/${blog.slug}`}
+                  className="text-[#1a1a1a] hover:text-[#b73c14] font-extrabold transition"
+                >
+                  Read article →
+                </Link>
+              </div>
+            </article>
+          ))}
         </section>
-
       </main>
 
-      {/* ── Footer ──────────────────────────────────────────────────────────── */}
-      <footer className="border-t border-zinc-800/80 py-8 px-4 text-center text-xs font-mono text-zinc-500">
-        <div className="max-w-4xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div>RelayX Technical Publications · Open Source</div>
-          <Link href="/" className="hover:text-zinc-300 transition">
-            ← Return to Home
+      <footer className="bg-[#f8f2e7] border-t border-[#d9d0bf]">
+        <div className="max-w-[920px] mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#756d60]">
+          <RelayXLogo compact />
+          <Link href="/" className="font-bold text-[#1a1a1a] hover:text-[#b73c14]">
+            ← Back to Home
           </Link>
         </div>
       </footer>

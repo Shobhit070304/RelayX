@@ -1,50 +1,143 @@
+@import url("https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700;800&family=Nunito:wght@400;600;700;800&display=swap");
 @import "tailwindcss";
 
 :root {
-  --font-geist-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-geist-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --font-bricolage: "Bricolage Grotesque", system-ui, -apple-system, sans-serif;
+  --font-nunito: "Nunito", system-ui, -apple-system, sans-serif;
+  --color-cream: #fffbf2;
+  --color-cream-deep: #fff6e8;
+  --color-surface: #fffdf7;
+  --color-workspace: #f8f7f2;
+  --color-ink: #1a1a1a;
+  --color-ink-soft: #5d5b54;
+  --color-ink-muted: #776f62;
+  --color-border: #dcd6ca;
+  --color-accent: #ff6b35;
+  --color-sunny: #ffc531;
+  --color-mint: #245a2a;
 }
 
-/* ── Zinc / Gray Color Theme ──────────────────────────────────────────────── */
-body {
-  background-color: #09090b;
-  color: #f4f4f5;
-  font-family: var(--font-geist-sans);
-}
-
-/* ── Refined Subtle Zinc Hero Lighting ────────────────────────────────────── */
-.hero-zinc-glow {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 100%;
-  max-width: 1100px;
-  height: 520px;
-  background: radial-gradient(
-    ellipse 70% 50% at 50% 0%,
-    rgba(63, 63, 70, 0.22) 0%,
-    rgba(39, 39, 42, 0.12) 40%,
-    transparent 75%
-  );
-  pointer-events: none;
-  z-index: 0;
-}
-
-/* ── Clean Subtle Grid for Depth ──────────────────────────────────────────── */
-.bg-zinc-grid {
-  background-image: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-  background-size: 40px 40px;
-  mask-image: radial-gradient(ellipse 65% 55% at 50% 30%, black 20%, transparent 80%);
-  -webkit-mask-image: radial-gradient(ellipse 65% 55% at 50% 30%, black 20%, transparent 80%);
+* {
+  box-sizing: border-box;
 }
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 96px;
 }
 
-.font-tnr {
-  font-family: "Times New Roman", Times, Georgia, serif;
+body {
+  background-color: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-nunito), system-ui, -apple-system, sans-serif;
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-bricolage), system-ui, sans-serif;
+  letter-spacing: -0.03em;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Satik-inspired signature crisp offset buttons & cards */
+.btn-primary {
+  min-height: 46px;
+  font-weight: 800;
+  font-size: 0.875rem;
+  white-space: nowrap;
+  color: #1a1a1a;
+  background: #ff6b35;
+  border: 2px solid #1a1a1a;
+  border-radius: 10px;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  display: inline-flex;
+  box-shadow: 3px 3px 0 #1a1a1a;
+}
+
+.btn-primary:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 5px 5px 0 #1a1a1a;
+}
+
+.btn-primary:active {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 #1a1a1a;
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: 2px 2px 0 #1a1a1a;
+}
+
+.btn-secondary {
+  min-height: 46px;
+  font-weight: 800;
+  font-size: 0.875rem;
+  white-space: nowrap;
+  color: #1a1a1a;
+  background: #fffdf6;
+  border: 2px solid #1a1a1a;
+  border-radius: 10px;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  display: inline-flex;
+  box-shadow: 3px 3px 0 #1a1a1a;
+}
+
+.btn-secondary:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 5px 5px 0 #1a1a1a;
+}
+
+.btn-secondary:active {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 #1a1a1a;
+}
+
+.underline-orange {
+  position: relative;
+  z-index: 0;
+  display: inline-block;
+}
+
+.underline-orange::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: -2px;
+  right: -4px;
+  bottom: 4px;
+  height: 14px;
+  background: #ff6b35;
+  border-radius: 30% 10%;
+  transform: rotate(-1.5deg);
+}
+
+.chart-grid-bars {
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 44px,
+    #eee9df 45px
+  );
+  border-bottom: 1px solid #ddd5c6;
 }

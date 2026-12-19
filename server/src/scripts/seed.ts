@@ -1,6 +1,7 @@
 import { createJob } from '../services/jobs.service';
-import { initDatabase, pool } from '../config/db';
+import { closeDatabase, initDatabase } from '../config/db';
 import { redisClient } from '../config/redis';
+import { env } from '../config/env';
 
 interface SeedJobDef {
     type: string;
@@ -28,12 +29,11 @@ function generateJobs(count: number): SeedJobDef[] {
     const jobs: SeedJobDef[] = [];
 
     for (let i = 1; i <= count; i++) {
-        const isEmail = i % 3 !== 0; // 66% email, 33% image
-        const isFailure = i % 12 === 0; // ~8% fail intentionally to demonstrate retries and DLQ
-        const isDelayed = i % 15 === 0; // ~7% delayed
+        const isEmail = i % 3 !== 0;
+        const isFailure = i % 12 === 0;
+        const isDelayed = i % 15 === 0;
         const hasIdempotency = i % 20 === 0;
 
-        // Assign realistic priority: 0 (normal), 20 (standard), 50 (high), 80-95 (urgent)
         let priority = 0;
         if (i % 10 === 0) priority = 90;
         else if (i % 5 === 0) priority = 50;
@@ -90,22 +90,26 @@ async function run() {
 
     const totalToSeed = 450;
     const seedJobs = generateJobs(totalToSeed);
+    const apiUrl = `http://localhost:${env.PORT}`;
 
-    // Check if API is accessible via HTTP on port 5000
     let useHttp = false;
     try {
-        const res = await fetch('http://localhost:5000/health');
+        const res = await fetch(`${apiUrl}/health`);
         if (res.ok) {
             useHttp = true;
-            console.log('✔ RelayX API Server detected at http://localhost:5000. Dispatching via REST API...');
+            console.log(`✔ RelayX API Server detected at ${apiUrl}. Dispatching via REST API...`);
         }
     } catch {
         console.log('ℹ RelayX API Server not running. Connecting directly to PostgreSQL & Redis...');
     }
 
     if (!useHttp) {
-        // Initialize PostgreSQL Schema directly
         await initDatabase();
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (env.API_KEY) {
+        headers['x-api-key'] = env.API_KEY;
     }
 
     const batchSize = 25;
@@ -120,9 +124,9 @@ async function run() {
             batch.map(async (jobDef) => {
                 try {
                     if (useHttp) {
-                        const res = await fetch('http://localhost:5000/api/jobs', {
+                        const res = await fetch(`${apiUrl}/api/jobs`, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers,
                             body: JSON.stringify(jobDef),
                         });
                         if (!res.ok) {
@@ -132,7 +136,7 @@ async function run() {
                         await createJob(jobDef);
                     }
                     completed++;
-                } catch (err: unknown) {
+                } catch {
                     failureCount++;
                 }
             })
@@ -148,25 +152,9 @@ async function run() {
         console.log(`  (Note: ${failureCount} jobs failed to enqueue due to connection errors)`);
     }
 
-    console.log('───────────────────────────────────────────────────────');
-    console.log('  Job Distribution Summary:');
-    console.log('    • send_email jobs:    ~300');
-    console.log('    • resize_image jobs:  ~150');
-    console.log('    • Priority range:     0 to 90');
-    console.log('    • Simulated failures: ~37 (destined for retries / DLQ)');
-    console.log('    • Delayed jobs:       ~30 (scheduled for future runs)');
-    console.log('───────────────────────────────────────────────────────');
-    console.log('  Data is now available in both PostgreSQL & Redis!');
-    console.log('  Open http://localhost:3000/dashboard to view live stats.\n');
-
     if (!useHttp) {
-        // Cleanly close pool and redis connection
-        try {
-            await pool.end();
-            redisClient.disconnect();
-        } catch {
-            // Ignore
-        }
+        await closeDatabase().catch(() => {});
+        redisClient.disconnect();
     }
 
     process.exit(0);

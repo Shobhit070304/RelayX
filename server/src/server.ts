@@ -1,54 +1,60 @@
-import dotenv from 'dotenv';
-dotenv.config();
-
 import { env, validateEnv } from './config/env';
-validateEnv();
-
 import app from './app';
 import { redisClient } from './config/redis';
-import { pool, initDatabase } from './config/db';
+import { closeDatabase, initDatabase } from './config/db';
 import { queue } from './services/jobs.service';
 import { closeEventSubscriber } from './services/events.service';
+import { startWorker, stopWorker } from './worker';
 
-const PORT = env.PORT;
+let isShuttingDown = false;
 
-initDatabase().catch((err) => console.error('[postgres] Init error:', err));
+async function bootstrap(): Promise<void> {
+    validateEnv();
+    await initDatabase();
 
-const server = app.listen(PORT, () => {
-    console.log(`[api] RelayX API server running on http://localhost:${PORT}`);
-    console.log(`[api] Dual-Layer Engine: BullMQ (Processing) + PostgreSQL (Audit/Tracking)`);
+    const server = app.listen(env.PORT, () => {
+        console.log(`[api] RelayX API server running on http://localhost:${env.PORT}`);
+        console.log(`[api] Dual-Layer Engine: BullMQ (Processing) + PostgreSQL (Audit/Tracking)`);
 
-    if (process.env.START_WORKER === 'true' || process.env.RUN_WORKER_IN_API === 'true') {
-        import('./worker').then(() => {
+        if (env.START_WORKER) {
+            startWorker();
             console.log('[api] Embedded BullMQ Worker started inside API process');
-        }).catch((err) => {
-            console.error('[api] Failed to start embedded worker:', err);
-        });
-    }
-});
-
-async function shutdown(signal: string): Promise<void> {
-    console.log(`[api] ${signal} received — shutting down gracefully`);
-
-    server.close(async () => {
-        console.log('[api] HTTP server closed');
-        try {
-            await queue.close();
-            await closeEventSubscriber();
-            await redisClient.quit();
-            await pool.end();
-            console.log('[api] Connections closed cleanly — exiting');
-        } catch (err) {
-            console.error('[api] Error during disconnect:', err);
         }
-        process.exit(0);
     });
 
-    setTimeout(() => {
-        console.error('[api] Forced shutdown after timeout');
-        process.exit(1);
-    }, 10_000);
+    const shutdown = async (signal: string) => {
+        if (isShuttingDown) return;
+        isShuttingDown = true;
+
+        console.log(`[api] ${signal} received — shutting down gracefully`);
+
+        const forceTimer = setTimeout(() => {
+            console.error('[api] Forced shutdown after timeout');
+            process.exit(1);
+        }, 10_000);
+        forceTimer.unref();
+
+        server.close(async () => {
+            console.log('[api] HTTP server closed');
+            try {
+                await stopWorker();
+                await queue.close();
+                await closeEventSubscriber();
+                await redisClient.quit();
+                await closeDatabase();
+                console.log('[api] Connections closed cleanly — exiting');
+            } catch (err) {
+                console.error('[api] Error during disconnect:', err);
+            }
+            process.exit(0);
+        });
+    };
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+bootstrap().catch((err) => {
+    console.error('[api] Fatal startup error:', err);
+    process.exit(1);
+});

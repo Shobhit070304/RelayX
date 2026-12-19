@@ -27,66 +27,56 @@ export interface BlogPost {
 export const BLOGS: BlogPost[] = [
   {
     slug: "how-the-old-flow-works",
-    title: "How the Old Flow Works: PostgreSQL Row Locks & SKIP LOCKED Under the Hood",
-    subtitle: "A deep dive into building an ACID-compliant distributed queue using relational database primitives.",
-    summary: "Explore how RelayX originally processed background workloads without Redis: using SELECT FOR UPDATE SKIP LOCKED, atomic database transactions, 2-minute heartbeats, and exponential backoff retry math.",
-    readTime: "8 min read",
+    title: "Why We Started With PostgreSQL Queues (SKIP LOCKED) — And Where They Break",
+    subtitle: "How to run background jobs using only a relational database, and why it slows down at high volume.",
+    summary:
+      "A plain-English walkthrough of how RelayX originally ran background jobs inside PostgreSQL using row locks, heartbeats, and crash recovery—plus the exact limits that pushed us toward Redis.",
+    readTime: "7 min read",
     date: "Apr 5, 2026",
-    category: "Relational Architecture",
+    category: "Relational Queues",
     content: {
-      overview: "When engineers first need a background job processing system, the instinctive question is: 'Why set up and maintain a dedicated message broker when we already have a rock-solid PostgreSQL database?' In the early design of RelayX, we used PostgreSQL directly as both the job ledger and the queue scheduler. Here is how that relational queue engine functioned under the hood, how concurrent worker nodes safely claimed tasks, and where its architectural ceiling emerged.",
+      overview:
+        "When a user signs up or pays an invoice, your API should not make them wait two seconds while an email or webhook finishes sending. You save the work as a background job and let another process handle it. Early on, we asked a natural question: we already have PostgreSQL—why add another server like Redis? Here is how RelayX originally used PostgreSQL itself as the job queue, how workers stayed safe when running in parallel, and why that design eventually hit a wall.",
       diagram: `
-+-------------------------------------------------------------+
-|                  THE OLD RELATIONAL QUEUE FLOW              |
-+-------------------------------------------------------------+
-       1. POST /api/jobs                                
-Client -----------------> API Server                    
-                             |                          
-                             | INSERT INTO jobs (status='pending')
-                             v                          
-                  +---------------------+               
-                  |   PostgreSQL Table  |               
-                  |   - id              |               
-                  |   - type            |               
-                  |   - status          |               
-                  |   - priority        |               
-                  |   - available_at    |               
-                  +---------------------+               
-                             |                          
-                             | 2. SELECT ... FOR UPDATE SKIP LOCKED
-                             v                          
-             +-------------------------------+          
-             | Worker Fleet (Polling / Listen)|         
-             | - Worker 1 claims Row A       |          
-             | - Worker 2 claims Row B       |          
-             | - Worker 3 claims Row C       |          
-             +-------------------------------+          
-                             |                          
-                             | 3. UPDATE jobs SET status='completed'
-                             v                          
-                    Job Acknowledged                    
++---------------------------------------------------------------+
+|               ORIGINAL POSTGRESQL-ONLY QUEUE                  |
++---------------------------------------------------------------+
+
+  Client  ──(POST /api/jobs)──▶  Express API
+                                      │
+                                      ▼  INSERT (status = 'pending')
+                            +-------------------+
+                            |  PostgreSQL Table |
+                            +-------------------+
+                                      ▲
+          SELECT ... FOR UPDATE       │  UPDATE status = 'completed'
+          SKIP LOCKED (every 1-2s)    │
+                                      ▼
+                            +-------------------+
+                            |   Worker Fleet    |
+                            |  W1   |  W2  | W3 |
+                            +-------------------+
 `,
       sections: [
         {
-          heading: "1. The Core Dilemma: Relational Databases Were Never Queues",
+          heading: "1. Why a normal SELECT query fails with multiple workers",
           body: [
-            "Historically, using SQL databases as queues was considered an anti-pattern. If multiple background workers simultaneously ran a standard query like 'SELECT * FROM jobs WHERE status = pending LIMIT 1', two catastrophic failure modes occurred:",
-            "Either every worker selected the exact same pending row, executing duplicate tasks simultaneously and corrupting business data, or workers applied standard 'FOR UPDATE' table locking, which locked sequential index ranges and blocked every other worker from making progress.",
-            "This caused immense lock contention, CPU spikes, and deadlocks. But everything changed with the introduction of SKIP LOCKED."
-          ],
+            "Suppose three worker processes are running at the same time and each runs: SELECT * FROM jobs WHERE status = 'pending' LIMIT 1.",
+            "All three workers read the same pending row before any of them can update it. As a result, the same email or webhook gets sent three times. Even worse, if you add a regular FOR UPDATE lock without skipping locked rows, Worker 2 and Worker 3 sit completely idle waiting for Worker 1 to finish.",
+            "PostgreSQL solves this race with a feature called SKIP LOCKED."
+          ]
         },
         {
-          heading: "2. The Magic Mechanism: SELECT FOR UPDATE SKIP LOCKED",
+          heading: "2. How SELECT FOR UPDATE SKIP LOCKED claims jobs safely",
           body: [
-            "In modern PostgreSQL (9.5+), the 'SKIP LOCKED' clause tells the query planner: 'If another concurrent transaction has already locked a row, do not wait for that transaction to finish. Simply skip that locked row and hand me the next unlocked row.'",
-            "In RelayX, our worker nodes ran the following atomic query inside an open transaction:",
-            "This single SQL statement is completely atomic. Postgres locks only the specific claimed row. Worker 1 claims Job A; Worker 2 concurrently executes the exact same query, skips Job A instantaneously with zero latency or contention, and claims Job B.",
-            "Because this runs inside PostgreSQL, job creation can participate in the exact same database transaction as your core business records (e.g. creating an invoice record and enqueueing the payment receipt email atomically). There is zero dual-write risk."
+            "SKIP LOCKED tells PostgreSQL: 'Lock the first available row for me. If another worker already locked a row, do not wait—just skip over it and give me the next unlocked one.'",
+            "Inside a single SQL statement, each worker atomically finds one ready job (where available_at <= NOW()), marks it as 'processing', and returns it. Worker 1 gets Job A, Worker 2 skips Job A and gets Job B, and nobody runs the same job twice.",
+            "A big benefit here is simplicity: if your app creates an order in PostgreSQL, it can insert the order and the receipt-email job in the exact same database transaction. Either both save, or neither saves."
           ],
           codeSnippet: {
             language: "sql",
-            caption: "Atomic Job Claiming in RelayX Engine 1.0",
-            code: `WITH claimed AS (
+            caption: "Claiming one job atomically without blocking other workers",
+            code: `WITH next_job AS (
   SELECT id
   FROM jobs
   WHERE status = 'pending'
@@ -99,255 +89,235 @@ UPDATE jobs
 SET status = 'processing',
     started_at = NOW(),
     updated_at = NOW()
-FROM claimed
-WHERE jobs.id = claimed.id
+FROM next_job
+WHERE jobs.id = next_job.id
 RETURNING jobs.*;`
           }
         },
         {
-          heading: "3. Handling Worker Crashes: Heartbeats & The Orphan Reaper",
+          heading: "3. Recovering when a worker crashes mid-job",
           body: [
-            "What happens if a worker server suddenly loses power or crashes mid-execution? The job would remain marked as 'status = processing' forever, locked in limbo.",
-            "To solve this, our relational architecture implemented a dual heartbeat and reaper loop:",
-            "1. While executing a task, the worker fired a lightweight heartbeat every 2 minutes: UPDATE jobs SET updated_at = NOW() WHERE id = $1 AND status = 'processing'.",
-            "2. A standalone background Reaper process ran every 5 minutes looking for abandoned tasks: jobs where status = 'processing' and updated_at was older than 10 minutes. The reaper automatically reset them back to 'pending' so surviving workers could retry them."
+            "What happens if a worker server loses power while running a job? That row would stay stuck as 'processing' forever unless something notices.",
+            "To recover from crashes, a SQL queue needs two extra loops:",
+            "First, a Heartbeat: while a worker is busy, it updates updated_at = NOW() every couple of minutes to prove it is still alive.",
+            "Second, an Orphan Reaper: a cleanup timer runs every few minutes looking for rows stuck in 'processing' whose updated_at is older than 10 minutes, and resets them back to 'pending' so another worker can retry them."
           ]
         },
         {
-          heading: "4. The Problem: Where the Old Relational Flow Hit Its Limits",
+          heading: "4. Where PostgreSQL queues start hurting at scale",
           body: [
-            "While PostgreSQL queues work well for low-to-medium traffic (under 1,000 jobs per minute), fundamental architectural friction appeared as throughput grew:",
-            "First, Table Bloat & MVCC Churn: PostgreSQL implements concurrency control via Multi-Version Concurrency Control (MVCC). Every status update (pending -> processing -> completed) does not overwrite the row in place; it writes a brand new version of the row to disk and marks the old one as dead. In a queue handling millions of jobs, this generates severe dead tuple bloat, forcing Postgres autovacuum processes to consume immense CPU and disk I/O.",
-            "Second, Polling Latency: Even with LISTEN / NOTIFY pub/sub signals, serverless connection proxies (like Neon or Supabase transaction poolers) frequently drop long-lived socket listeners, forcing workers to fall back to periodic interval polling. This introduces a 1–2 second scheduling delay before tasks are picked up."
+            "For small or moderate workloads, PostgreSQL queues work great. But as job volume grows, three practical problems show up:",
+            "First, Dead Rows (MVCC Bloat): PostgreSQL does not overwrite a row in place when you update its status from 'pending' to 'processing' to 'completed'. Instead, it writes a brand-new copy of the row and marks the old copy as dead. At thousands of jobs per minute, the table fills with dead copies, forcing PostgreSQL's background cleanup (autovacuum) to burn heavy disk I/O.",
+            "Second, Polling Waste: Even when the queue is empty, workers keep asking PostgreSQL 'any new jobs yet?' every second or two. That burns database CPU and adds a 1–2 second delay before a new job starts. (PostgreSQL's LISTEN/NOTIFY helps, but cloud connection poolers often close long-lived listeners.)",
+            "Third, Connection Limits: PostgreSQL connections are expensive. Giving 20 workers dedicated connections leaves fewer connections for your actual user-facing API."
           ]
         }
       ],
       pros: [
-        "Zero Extra Infrastructure: Uses your existing PostgreSQL database—no Redis or RabbitMQ servers to pay for or monitor.",
-        "ACID Guarantees: You can enqueue jobs inside the same database transaction as your business records (zero dual-write risk).",
-        "Rich SQL Queries: Inspect, filter, join, and paginate jobs using standard SQL syntax directly from any SQL client.",
-        "Durable on Disk: Every job is backed by PostgreSQL Write-Ahead Logging (WAL) and surviving power loss."
+        "Only one database to run and back up—no extra Redis server needed.",
+        "Jobs can be inserted inside the same SQL transaction as business data.",
+        "Easy to inspect, filter, and search with plain SQL queries.",
+        "Data is written safely to disk via PostgreSQL's write-ahead log."
       ],
       cons: [
-        "Heavy Disk I/O & MVCC Bloat: Rapidly updating job statuses generates millions of dead tuples, degrading table indexes.",
-        "Connection Pool Exhaustion: Multiple workers holding open transactions consume precious database connections away from web traffic.",
-        "Sub-optimal Latency: Task dispatch relies on polling or fragile LISTEN/NOTIFY sockets, causing 1-2 second scheduling jitter.",
-        "No Built-in Rate Limiting: Implementing sliding-window concurrency or token buckets in pure SQL requires complex custom table locking."
+        "Status updates create dead row versions (bloat) and heavy disk writes.",
+        "Polling adds 1–2 seconds of pickup delay and wastes database CPU when idle.",
+        "Workers consume limited PostgreSQL connections.",
+        "Rate limiting and recurring schedules require custom SQL locking logic."
       ],
-      conclusion: "The old relational flow proved that PostgreSQL is remarkably capable of functioning as a durable job queue. For early-stage startups and internal tools, SKIP LOCKED is often the most cost-effective architecture available. However, treating a persistent relational disk database as an ephemeral, high-speed message queue creates avoidable disk contention at scale."
+      conclusion:
+        "PostgreSQL with SKIP LOCKED is a smart starting point when traffic is modest and you want minimal infrastructure. Once you need instant pickup, high throughput, or frequent retries, moving fast queue state into memory (Redis) removes the load from your database."
     }
   },
   {
     slug: "how-the-new-flow-works",
-    title: "How the New Flow Works: In-Memory Orchestration with BullMQ & Redis",
-    subtitle: "Understanding sub-millisecond task dispatch, push-based worker sockets, and Redis data structures.",
-    summary: "Deep-dive into the internals of the BullMQ and Redis architecture: Redis Sorted Sets, atomic Lua scripts, push-based TCP socket claiming, stalled job tokens, and native Dead Letter isolation.",
-    readTime: "9 min read",
+    title: "How BullMQ and Redis Process Jobs in Memory Without Polling",
+    subtitle: "Inside Redis lists, sorted sets, atomic Lua scripts, and push-based workers.",
+    summary:
+      "Learn how BullMQ coordinates waiting, delayed, active, and failed jobs in memory, why Lua scripts prevent race conditions, and how workers avoid starving slots during rate limits.",
+    readTime: "8 min read",
     date: "Mar 28, 2026",
-    category: "Distributed Queues",
+    category: "In-Memory Queues",
     content: {
-      overview: "When throughput requirements increase, background tasks should move off relational disk storage and into high-speed memory. In RelayX's modern architecture, we use BullMQ on top of Redis. BullMQ is the gold standard in the Node.js ecosystem for distributed task orchestration. Here is how the new in-memory flow operates, how Redis data structures coordinate work atomically, and why it delivers sub-millisecond execution.",
+      overview:
+        "To solve database polling delays and disk bloat, RelayX moved active job scheduling into Redis using BullMQ. Redis stores its data in RAM, which makes reading and moving jobs take around a millisecond instead of waiting on disk writes. Here is what happens inside Redis from the moment a job is added until a worker finishes it.",
       diagram: `
-+-------------------------------------------------------------+
-|                  THE NEW IN-MEMORY QUEUE FLOW               |
-+-------------------------------------------------------------+
-       1. POST /api/jobs                                
-Client -----------------> Express API                   
-                             |                          
-                             | queue.add() (Atomic Lua Script)
-                             v                          
-                 +-----------------------+              
-                 |      Redis Server     |              
-                 |  - bull:relayx:wait   | (List/ZSet)  
-                 |  - bull:relayx:active | (Hash)       
-                 |  - bull:relayx:delayed| (ZSet)       
-                 |  - bull:relayx:failed | (DLQ Set)    
-                 +-----------------------+              
-                             |                          
-                             | 2. Push via Blocking Socket (BRPOPLPUSH)
-                             v                          
-             +-------------------------------+          
-             |     BullMQ Worker Fleet       |          
-             | - Zero polling overhead       |          
-             | - Sub-millisecond pickup      |          
-             | - Built-in lock renewal       |          
-             +-------------------------------+          
-                             |                          
-                             | 3. job.moveToCompleted() 
-                             v                          
-                  Instant Event Broadcast               
++---------------------------------------------------------------+
+|                BULLMQ + REDIS IN-MEMORY FLOW                  |
++---------------------------------------------------------------+
+
+  Express API  ──queue.add() (Lua script)──▶  Redis RAM
+                                               ├─ wait    (List)
+                                               ├─ delayed (Sorted Set)
+                                               ├─ active  (Running)
+                                               └─ failed  (Dead Letter)
+                                                    │
+                    Open Push Socket (no polling)   │
+                                                    ▼
+                                            BullMQ Worker Pool
+                                            ├─ Lua Rate Limiter
+                                            ├─ AbortSignal Timeout
+                                            └─ Auto Lock Renewal
 `,
       sections: [
         {
-          heading: "1. Under the Hood: Redis Specialized Data Structures",
+          heading: "1. Four simple buckets inside Redis",
           body: [
-            "Unlike a SQL table where every row is stored in one flat table, BullMQ models each queue as a collection of specialized Redis data structures:",
-            "1. 'bull:queue:wait' (Redis List): Holds jobs that are ready for immediate execution in a FIFO order.",
-            "2. 'bull:queue:delayed' (Redis Sorted Set): Holds scheduled or retry jobs. The Redis 'score' is the Unix timestamp (milliseconds) when the job should become available. Redis automatically sorts tasks chronologically.",
-            "3. 'bull:queue:active' (Redis Hash & Set): Holds jobs currently being executed by active worker concurrency slots.",
-            "4. 'bull:queue:failed' (Redis Set): Holds poisoned tasks that exhausted all retry attempts—this is BullMQ's native Dead Letter Queue (DLQ)."
+            "Instead of keeping every job in one big SQL table and scanning it with WHERE clauses, BullMQ splits jobs into small, specialized Redis structures:",
+            "1. Wait List: jobs ready to run right now, picked up in order (or ordered by priority).",
+            "2. Delayed Sorted Set: scheduled jobs and retries waiting for a future timestamp. Redis sorts them automatically by the exact millisecond they should run.",
+            "3. Active Set: jobs currently being processed by workers.",
+            "4. Failed Set (Dead Letter Queue): jobs that failed all allowed attempts and are saved with their error message for manual review."
           ]
         },
         {
-          heading: "2. Atomic Coordination via Lua Scripts",
+          heading: "2. Why BullMQ uses Lua scripts for every state change",
           body: [
-            "In Redis, individual operations like GET and SET are atomic, but complex transitions (e.g., 'pop from wait list, add to active set, set worker ownership token') require multiple steps. If a worker crashed halfway through, the queue would become inconsistent.",
-            "BullMQ solves this completely using atomic Redis Lua scripts. Because Redis executes Lua scripts sequentially in a single-threaded event loop, all state transitions happen instantaneously without locks, race conditions, or partial failures."
+            "Moving a job from 'wait' to 'active' takes multiple steps: pop the job ID, record it in the active set, and give the worker a lock token. If a worker crashed halfway between separate commands, the job would disappear or get stuck.",
+            "Redis solves this with Lua scripts. Redis runs each Lua script from start to finish in a single step with nothing else interrupting it. Either the entire transition happens cleanly, or none of it does."
           ],
           codeSnippet: {
             language: "typescript",
-            caption: "Dispatching with BullMQ in RelayX",
-            code: `// Sub-millisecond in-memory dispatch in RelayX Engine
-const job = await queue.add(jobType, payload, {
-  jobId: idempotencyKey || uuidv4(),
+            caption: "Adding a job to BullMQ with priority and exponential backoff",
+            code: `const bullJob = await queue.add('send_webhook', payload, {
+  jobId,
   priority: priority > 0 ? priority : undefined,
-  attempts: maxAttempts || 3,
-  delay: delayMs, // Scheduled execution
+  attempts: maxAttempts,
+  delay: delayMs > 0 ? delayMs : undefined,
   backoff: {
-    type: 'exponential',
-    delay: 1000, // 1s, 2s, 4s, 8s with randomized jitter
+    type: 'exponential', // 1s, 2s, 4s...
+    delay: 1000,
   },
   removeOnComplete: { count: 1000 },
-  removeOnFail: false, // Quarantines exhausted jobs in DLQ
+  removeOnFail: false, // keep failed jobs in DLQ
 });`
           }
         },
         {
-          heading: "3. Push-Based Worker Sockets vs. Database Polling",
+          heading: "3. Push sockets instead of polling, plus automatic crash detection",
           body: [
-            "In the old flow, workers had to repeatedly poll PostgreSQL every 2 seconds ('Any new jobs? No. Any new jobs? No.'). This wasted CPU cycles and introduced latency.",
-            "In BullMQ, workers maintain an open TCP socket to Redis using blocking commands (like BRPOPLPUSH or BZPOPMIN). When a client dispatches a job, Redis immediately pushes the task payload across the open socket to an available worker in under 2 milliseconds.",
-            "When the queue is empty, workers consume zero CPU and make zero network queries. They sleep quietly until Redis notifies them."
+            "BullMQ workers keep an open connection to Redis using blocking commands. When the queue is empty, workers use almost zero CPU and make zero repeated queries. As soon as a job arrives, Redis wakes up an available worker immediately.",
+            "While a job runs, BullMQ automatically renews a short-lived lock in Redis. If a worker process crashes or runs out of memory, the lock expires on its own, and another healthy worker automatically picks up the stalled job—no custom reaper cron required."
           ]
         },
         {
-          heading: "4. Automatic Stalled Job Detection & Lock Extension",
+          heading: "4. Rate limiting without blocking worker slots",
           body: [
-            "BullMQ eliminates the need for manual heartbeat queries. When a worker claims a job, it acquires a Redis lock with a configurable Time-To-Live (TTL, typically 30 seconds).",
-            "While the worker's handler is actively computing, BullMQ automatically extends this lock in the background. If the worker process unexpectedly terminates (e.g. out-of-memory crash), the lock naturally expires. BullMQ detects the stalled lock, emits a 'stalled' event, and automatically reassigns the job to another healthy worker."
+            "A common mistake in job workers is calling sleep() when a third-party API rate limit is reached. Sleeping inside a worker holds onto that concurrency slot and starves other unrelated jobs.",
+            "In RelayX, the worker runs a single atomic Redis Lua script to check the per-job-type limit (for example, 5 emails per second). If the limit is exceeded, the worker calls bullJob.moveToDelayed(...) and throws BullMQ's DelayedError. That frees the worker slot immediately for other job types and puts the throttled job cleanly back into Redis's delayed sorted set."
           ]
         }
       ],
       pros: [
-        "Sub-Millisecond Performance: Enqueueing and claiming tasks takes 1-3 milliseconds instead of database disk round-trips.",
-        "Zero Busy-Polling: Push-based socket notifications mean zero idle CPU consumption when queues are quiet.",
-        "Native Exponential Backoff: Redis Sorted Sets handle backoff delays and jitter without custom SQL math.",
-        "Automatic Concurrency & Stalling Guards: Built-in lock renewal and stalled job re-assignment without manual reaper cron jobs.",
-        "Massive Throughput: Capable of processing 10,000 to 50,000+ jobs per second on a single modest Redis instance."
+        "Very fast job dispatch (~1–2ms in memory) with zero SQL polling.",
+        "Workers sit idle with near-zero CPU usage when queues are empty.",
+        "Built-in exponential backoff, priority ordering, cron schedulers, and stalled-job recovery.",
+        "Clean rate limiting via atomic Lua counters and DelayedError re-queueing."
       ],
       cons: [
-        "In-Memory Volatility: If Redis is configured without persistence (AOF/RDB) and crashes, active queue state could be lost.",
-        "Dual-Write Risk: Enqueueing a job to Redis and saving a business record to PostgreSQL requires two separate network calls.",
-        "No Relational Joins: You cannot easily perform complex SQL joins across Redis queue tasks and your business tables."
+        "Redis memory is more expensive than disk, so keeping millions of old jobs in RAM is impractical.",
+        "Redis does not support flexible SQL searches across payloads and error messages.",
+        "If Redis loses data without persistence (AOF/RDB), in-flight queue state can be lost."
       ],
-      conclusion: "The BullMQ + Redis flow is the gold standard for high-throughput background processing in modern web architectures. By moving task coordination into memory, workers achieve instantaneous execution with zero polling overhead. However, relying solely on Redis means giving up permanent relational audit trails—which brings us to our final hybrid architecture."
+      conclusion:
+        "BullMQ and Redis excel at moving jobs quickly and safely between workers. Their weakness is long-term history and flexible search—which is why pairing Redis with PostgreSQL gives you a much stronger system."
     }
   },
   {
     slug: "how-we-migrated-from-old-to-new-method",
-    title: "How We Migrated from Old to New: The Hybrid Dual-Layer Queue Architecture",
-    subtitle: "Why choosing between Postgres and Redis is a false dichotomy—and how RelayX combines both.",
-    summary: "The definitive guide to RelayX's migration: keeping PostgreSQL as the permanent historical audit ledger while utilizing BullMQ and Redis as the high-speed processing engine.",
-    readTime: "10 min read",
+    title: "The Dual-Layer Pattern: Pairing Redis Speed With PostgreSQL Truth",
+    subtitle: "How RelayX combines BullMQ execution with a durable SQL audit ledger—and handles edge cases honestly.",
+    summary:
+      "A complete guide to RelayX's dual-layer architecture: how one job ID ties Redis and PostgreSQL together, how idempotency and compensating rollbacks work, and how SSE streams live updates.",
+    readTime: "8 min read",
     date: "Mar 16, 2026",
-    category: "System Migration",
+    category: "System Design",
     content: {
-      overview: "During the architectural review of RelayX, we faced a classic engineering dilemma. Our developers loved the simplicity, SQL queryability, and permanent audit history of PostgreSQL. But our system needed the sub-millisecond dispatch, zero-polling sockets, and resilient concurrency controls of BullMQ and Redis. Instead of sacrificing one for the other, we migrated RelayX to a Hybrid Dual-Layer Architecture: PostgreSQL acts as the permanent system of record, while BullMQ acts as the high-speed execution highway.",
+      overview:
+        "Choosing only PostgreSQL meant slow polling and dead-row bloat. Choosing only Redis meant losing searchable job history once Redis trimmed completed jobs from memory. RelayX uses both together: BullMQ and Redis run the live queue, while PostgreSQL stores the permanent audit record, search index, and hourly analytics.",
       diagram: `
-+-------------------------------------------------------------+
-|         THE HYBRID DUAL-LAYER QUEUE ARCHITECTURE            |
-+-------------------------------------------------------------+
-                        1. POST /api/jobs                       
-            Client ---------------------------> Express API     
-                                                     |          
-                      +------------------------------+          
-                      | Dual-Layer Dispatch                     
-                      |                                         
-                      v                                         v
-           +-----------------------+               +-----------------------+
-           |   PostgreSQL Ledger   |               |   Redis / BullMQ      |
-           |   (System of Record)  |               |   (Execution Highway) |
-           | - Permanent history   |               | - Sub-ms in-memory    |
-           | - Rich SQL search     |               | - Push-based workers  |
-           | - Deep JSON payloads  |               | - Native backoff      |
-           +-----------------------+               +-----------------------+
-                      ^                                        |
-                      | 3. Worker Lifecycle Hooks              | 2. Push to Worker
-                      +----------------------------------------+
-                             (Started, Completed, DLQ)
++---------------------------------------------------------------+
+|               RELAYX DUAL-LAYER ARCHITECTURE                  |
++---------------------------------------------------------------+
+
+  POST /api/jobs ──▶ Redis SETNX (5m fast lock)
+                         │
+                         ▼
+                   PostgreSQL INSERT (UNIQUE idempotency_key)
+                         │
+                         ▼  (on error: rollback DB row + Redis lock)
+                   BullMQ queue.add()
+                         │
+                         ▼
+                   Worker executes handler (AbortSignal timeout)
+                         │
+            ┌────────────┴────────────┐
+            ▼                         ▼
+     Update PostgreSQL         Publish to Redis Pub/Sub
+     (status, errors,          ──▶ Express SSE Stream
+      timestamps, stats)       ──▶ Next.js Dashboard
 `,
       sections: [
         {
-          heading: "1. The Architectural Blueprint: Separation of Concerns",
+          heading: "1. Clear division of responsibility",
           body: [
-            "In our Dual-Layer design, we cleanly separated the responsibilities of the two data engines:",
-            "Redis & BullMQ own the ephemeral execution lifecycle: handling worker concurrency slots, pushing ready jobs over open TCP sockets, computing backoff delays in Sorted Sets, and managing execution timeouts.",
-            "PostgreSQL owns the durable audit ledger: recording immutable creation timestamps, full input payloads, error stack traces, execution duration analytics, and global full-text search."
+            "Instead of forcing one database to do everything, each layer does what it is best at:",
+            "Redis + BullMQ own active scheduling: waiting lists, delayed retries, priority ordering, cron triggers, rate-limit counters, and worker heartbeats.",
+            "PostgreSQL owns permanent records: full JSONB payloads, attempt counts, error traces, start/completion timestamps, text search, and 8-hour throughput charts. Even after BullMQ trims old completed jobs from Redis (at 1,000 items), PostgreSQL keeps the full count and history."
           ]
         },
         {
-          heading: "2. Step-by-Step Migration Strategy",
+          heading: "2. Keeping both layers consistent with compensating rollbacks",
           body: [
-            "To migrate safely without breaking the frontend dashboard or losing existing capabilities, we executed the transition in four structured phases:",
-            "Phase 1 — Decoupling Worker Execution: We replaced the 260-line custom SQL polling loop in server/src/worker.ts with a native BullMQ Worker. This immediately eliminated all 'SELECT FOR UPDATE SKIP LOCKED' table contention.",
-            "Phase 2 — Dual-Write Dispatch: When a client calls POST /api/jobs, the Express controller atomically assigns a UUID. It writes the job record to PostgreSQL as 'pending' and simultaneously pushes it to BullMQ with 'jobId = postgresId'. Both layers share the exact same identifier.",
-            "Phase 3 — Worker Lifecycle Telemetry Hooks: We wired lifecycle listeners into the BullMQ Worker. When a job begins processing, completes, or fails, the worker updates the corresponding PostgreSQL record with started_at, completed_at, attempts, and error messages.",
-            "Phase 4 — Read/Write Segregation: The Next.js dashboard reads historical stats, full-text search, and pagination directly from PostgreSQL's indexed columns, while mutations (enqueue, retry DLQ, delete) are routed through BullMQ."
+            "Whenever you write to two systems (PostgreSQL and Redis), one of them can fail halfway through. RelayX handles this carefully:",
+            "First, when a one-off job arrives, RelayX inserts the row into PostgreSQL with a shared UUID (or the idempotency key) and status 'pending'.",
+            "Second, it pushes the job to BullMQ with that exact same ID. If BullMQ fails (for example, Redis is unreachable), RelayX immediately deletes the newly inserted PostgreSQL row and clears the Redis lock so no stuck 'pending' ghost row is left behind.",
+            "For recurring cron jobs, RelayX does not create a fake pending row upfront—instead, the worker inserts a real row each time BullMQ triggers a scheduled run."
           ],
           codeSnippet: {
             language: "typescript",
-            caption: "Dual-Layer Worker Lifecycle in RelayX 2.0",
-            code: `// Inside server/src/worker.ts
-const worker = new Worker('relayx-jobs', async (bullJob) => {
-  const attempts = bullJob.attemptsMade + 1;
-  // 1. Sync state to PostgreSQL Ledger
-  await dbMarkJobProcessing(bullJob.id, attempts);
+            caption: "Dual-write with compensating cleanup on Redis failure",
+            code: `// 1. Insert durable audit row in PostgreSQL (UNIQUE handles old duplicates)
+const savedJob = await insertJobIntoPostgres(jobId, input);
 
-  // 2. Execute user-defined task with strict timeout guard
-  await executeWithTimeout(handler(bullJob), env.JOB_TIMEOUT_MS, bullJob.id);
-
-  // 3. Mark completed in PostgreSQL Ledger
-  await dbMarkJobCompleted(bullJob.id);
-}, { connection, concurrency: env.WORKER_CONCURRENCY });
-
-worker.on('failed', async (bullJob, err) => {
-  // Sync retry backoff or DLQ transition to PostgreSQL Ledger
-  await dbMarkJobFailed(bullJob.id, bullJob.attemptsMade, bullJob.opts.attempts, err.message);
-});`
+// 2. Push to BullMQ; roll back Postgres row + Redis lock if Redis fails
+try {
+  await queue.add(input.type, payload, { jobId, attempts: maxAttempts });
+} catch (err) {
+  if (redisLockKey) await redisClient.del(redisLockKey);
+  if (savedJob) await deleteJobFromPostgres(savedJob.id);
+  throw err;
+}`
           }
         },
         {
-          heading: "3. How Idempotency Works Across Both Layers",
+          heading: "3. Two-layer idempotency (fast lock + permanent uniqueness)",
           body: [
-            "A critical challenge in distributed queues is preventing duplicate execution when clients retry requests due to network timeouts.",
-            "In RelayX, when a client provides an 'idempotency_key':",
-            "1. The API checks PostgreSQL: If a job with that key already exists, it immediately returns the existing record with an 'Idempotent-Replay: true' header without touching BullMQ.",
-            "2. If Redis is checked, BullMQ's native 'jobId' constraint prevents duplicate insertion into the waiting list.",
-            "This provides ironclad deduplication at both the persistent database layer and the in-memory execution layer."
+            "Network retries happen all the time. If a payment service sends the same POST /api/jobs request twice with idempotency_key = 'order_42', RelayX must not send the webhook twice.",
+            "Step 1: Redis runs SET relayx:idempotency:order_42 <id> EX 300 NX. Under heavy concurrent bursts, duplicates are caught in memory in under a millisecond and return HTTP 200 with the Idempotent-Replay: true header.",
+            "Step 2: What if the same key arrives 2 hours later after the 5-minute Redis lock expired? PostgreSQL's UNIQUE(idempotency_key) constraint rejects the duplicate insert (error code 23505), fetches the original job, and returns it safely without queueing a second run."
           ]
         },
         {
-          heading: "4. Performance & Operational Results",
+          heading: "4. Real-time dashboard updates with Pub/Sub + SSE",
           body: [
-            "The results of this migration transformed RelayX's operational characteristics:",
-            "- Task claim latency dropped from ~1,500ms (polling interval) to < 3ms (Redis push socket).",
-            "- Database connection pressure dropped by 80% because workers no longer maintain continuous polling queries against PostgreSQL.",
-            "- The Next.js Dashboard gained instant responsiveness: operators can search across millions of historical jobs via SQL, while observing active queues moving in real time via Redis."
+            "Instead of making the browser poll GET /api/jobs every 2 seconds, workers publish lightweight JSON events ('job:processing', 'job:completed', 'job:dead_letter') to a Redis Pub/Sub channel.",
+            "The Express API subscribes to that channel and forwards events over a single persistent Server-Sent Events (SSE) connection (GET /api/jobs/stream) to the Next.js dashboard, updating job rows in place as workers finish them."
           ]
         }
       ],
       pros: [
-        "Unbeatable Speed: Fast in-memory task dispatch with zero polling latency.",
-        "Permanent SQL Audit History: Every job, payload, stack trace, and timestamp is permanently recorded in PostgreSQL.",
-        "Graceful Degradation: If PostgreSQL is momentarily rebooting, BullMQ continues processing jobs in Redis without downtime.",
-        "Clean Separation: Developers get simple BullMQ APIs; database administrators get standard SQL tables to monitor and backup.",
-        "Zero Table Bloat: PostgreSQL only records state updates upon lifecycle transitions rather than every polling tick."
+        "Fast Redis worker pickup paired with permanent, searchable PostgreSQL history.",
+        "Dashboard totals and hourly charts stay accurate even after Redis trims completed jobs.",
+        "Idempotency works both under 1ms bursts (Redis) and hours later (Postgres UNIQUE).",
+        "Compensating cleanup prevents stuck pending rows if Redis fails during enqueue."
       ],
       cons: [
-        "Operational Footprint: Requires hosting both PostgreSQL and Redis instances (readily solved with our unified docker-compose.yml).",
-        "Dual-Layer Synchronization: Requires worker hooks to keep PostgreSQL records aligned with Redis state."
+        "Requires running both Redis and PostgreSQL (automated locally via docker-compose.yml).",
+        "If PostgreSQL goes offline briefly, workers still run jobs in Redis, though SQL audit updates for those runs will miss until Postgres recovers."
       ],
-      conclusion: "Migrating RelayX from a pure SQL queue to a Dual-Layer Architecture delivered the best of both worlds. We gained the sub-millisecond throughput and push-based concurrency of BullMQ, while retaining the durability, relational queries, and deep auditability of PostgreSQL. For any production application balancing high velocity with compliance and traceability, this hybrid model represents the gold standard."
+      conclusion:
+        "You do not have to choose between speed and auditability. By letting Redis coordinate active execution and PostgreSQL store permanent truth—while honestly handling failure rollbacks and single-source stats—RelayX stays fast, searchable, and easy to debug."
     }
   }
 ];

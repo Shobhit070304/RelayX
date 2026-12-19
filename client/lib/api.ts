@@ -1,6 +1,5 @@
 import axios, { AxiosError, AxiosInstance } from "axios";
 
-// --- Data Types matching RelayX Backend Models ---
 export type JobStatus = "pending" | "processing" | "completed" | "dead_letter";
 
 export interface Job {
@@ -33,6 +32,14 @@ export interface CreateJobInput {
   cron?: string | null;
 }
 
+export interface TimelineBucket {
+  label: string;
+  hour_iso: string;
+  completed: number;
+  failed: number;
+  total: number;
+}
+
 export interface StatsData {
   counts: {
     total: number;
@@ -56,6 +63,11 @@ export interface StatsData {
     count: number;
     oldest_dead_lettered_at: string | null;
   };
+  timeline?: TimelineBucket[];
+  workers?: {
+    active_workers: number;
+    concurrency: number;
+  };
 }
 
 export interface PaginationMetadata {
@@ -70,49 +82,71 @@ export interface PaginatedResponse<T> {
   pagination: PaginationMetadata;
 }
 
-// Determine default API Base URL dynamically
-const getBaseUrl = (): string =>
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+export class ApiError extends Error {
+  status: number;
+  statusText: string;
+  data: unknown;
 
-// Create Axios Client Instance
+  constructor(message: string, status: number, statusText: string, data: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.statusText = statusText;
+    this.data = data;
+  }
+}
+
+export function getApiBaseUrl(): string {
+  return process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000";
+}
+
+function getApiKey(): string {
+  return process.env.NEXT_PUBLIC_API_KEY || "";
+}
+
 export const apiClient: AxiosInstance = axios.create({
-  baseURL: getBaseUrl(),
+  baseURL: getApiBaseUrl(),
   timeout: 10000,
   headers: {
     "Content-Type": "application/json",
+    ...(getApiKey() ? { "x-api-key": getApiKey() } : {}),
   },
 });
 
-// Response Error Interceptor for unified message formatting
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ error?: string; message?: string }>) => {
+    const status = error.response?.status || 500;
+    const statusText = error.response?.statusText || "Network Error";
+    const responseData = error.response?.data;
+
     let errorMessage = "An unexpected network or server error occurred.";
-    if (error.response?.data?.error) {
-      errorMessage = error.response.data.error;
-    } else if (error.response?.data?.message) {
-      errorMessage = error.response.data.message;
+    if (responseData?.error) {
+      errorMessage = responseData.error;
+    } else if (responseData?.message) {
+      errorMessage = responseData.message;
     } else if (error.message) {
       errorMessage = error.message;
     }
-    return Promise.reject(new Error(errorMessage));
+
+    return Promise.reject(
+      new ApiError(errorMessage, status, statusText, responseData || { error: errorMessage })
+    );
   }
 );
 
-// --- Strongly Typed API Service Methods ---
 export const relayApi = {
-  /**
-   * Fetch system-wide metrics, throughput, and dead-letter count
-   */
   async getStats(): Promise<StatsData> {
     const response = await apiClient.get<StatsData>("/api/stats");
     return response.data;
   },
 
-  /**
-   * Fetch list of jobs with optional status filter, search query & pagination
-   */
-  async getJobs(params?: { status?: string; search?: string; limit?: number; offset?: number }): Promise<{ jobs: Job[]; total: number; has_more: boolean; limit: number; offset: number }> {
+  async getJobs(params?: {
+    status?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ jobs: Job[]; total: number; has_more: boolean; limit: number; offset: number }> {
     const response = await apiClient.get<PaginatedResponse<Job>>("/api/jobs", { params });
     const { data, pagination } = response.data;
     return {
@@ -124,17 +158,11 @@ export const relayApi = {
     };
   },
 
-  /**
-   * Fetch a single job by UUID
-   */
   async getJobById(id: string): Promise<Job> {
     const response = await apiClient.get<Job>(`/api/jobs/${id}`);
     return response.data;
   },
 
-  /**
-   * Enqueue a new background job via POST /api/jobs
-   */
   async createJob(input: CreateJobInput): Promise<{ job: Job; isDuplicate: boolean }> {
     const response = await apiClient.post<Job>("/api/jobs", input);
     return {
@@ -143,41 +171,28 @@ export const relayApi = {
     };
   },
 
-  /**
-   * Retry a dead-lettered job (resets attempts to 0 & status to pending)
-   */
   async retryDeadLetterJob(id: string): Promise<Job> {
     const response = await apiClient.post<Job>(`/api/dead-letter/${id}/retry`);
     return response.data;
   },
 
-  /**
-   * Permanently discard a dead-lettered job
-   */
   async discardDeadLetterJob(id: string): Promise<boolean> {
     const response = await apiClient.delete<{ success?: boolean }>(`/api/dead-letter/${id}`);
     return response.status === 200 || response.status === 204;
   },
 
-  /**
-   * Fetch active repeatable (Cron) jobs scheduled in Redis
-   */
   async getRecurringJobs(): Promise<RecurringJobInfo[]> {
     const response = await apiClient.get<{ data: RecurringJobInfo[] }>("/api/jobs/recurring");
     return response.data.data;
   },
 
-  /**
-   * Unschedule / remove a repeatable Cron job
-   */
   async removeRecurringJob(key: string): Promise<boolean> {
-    const response = await apiClient.delete<{ success: boolean }>(`/api/jobs/recurring/${encodeURIComponent(key)}`);
+    const response = await apiClient.delete<{ success: boolean }>(
+      `/api/jobs/recurring/${encodeURIComponent(key)}`
+    );
     return response.data.success;
   },
 
-  /**
-   * Fetch token-bucket rate limit policies per job type
-   */
   async getRateLimits(): Promise<Record<string, RateLimitConfig>> {
     const response = await apiClient.get<{ data: Record<string, RateLimitConfig> }>("/api/rate-limits");
     return response.data.data;
@@ -213,9 +228,8 @@ export interface JobStreamEvent {
   timestamp: string;
 }
 
-/**
- * Returns the URL for Server-Sent Events (SSE) job streaming
- */
 export function getEventsStreamUrl(): string {
-  return `${getBaseUrl()}/api/jobs/stream`;
+  const base = `${getApiBaseUrl()}/api/jobs/stream`;
+  const key = getApiKey();
+  return key ? `${base}?api_key=${encodeURIComponent(key)}` : base;
 }

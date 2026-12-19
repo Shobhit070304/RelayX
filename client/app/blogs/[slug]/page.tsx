@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import Navbar from "@/components/Navbar";
+import Navbar, { RelayXLogo } from "@/components/Navbar";
 import { getBlogPost } from "@/lib/blogs";
 
 export function generateStaticParams() {
@@ -13,79 +13,6 @@ export function generateStaticParams() {
     { slug: "new-bullmq-redis-flow" },
     { slug: "migrating-old-to-new-queue-engine" },
   ];
-}
-
-// Lightweight syntax highlighter for readable, colorful code snippets
-function formatSyntaxHighlight(code: string): React.ReactNode {
-  const lines = code.split("\n");
-
-  return lines.map((line, lineIdx) => {
-    // Comment line
-    if (line.trim().startsWith("//") || line.trim().startsWith("--")) {
-      return (
-        <div key={lineIdx} className="text-zinc-500 italic">
-          {line}
-        </div>
-      );
-    }
-
-    // Tokenize line with regex for keywords, strings, and identifiers
-    const parts = line.split(/('(?:\\'|[^'])*'|"(?:\\"|[^"])*"|\b(?:SELECT|FROM|WHERE|AND|FOR UPDATE SKIP LOCKED|WITH|UPDATE|SET|RETURNING|ORDER BY|LIMIT|NOW|const|await|new|async|return|export|import|from|function)\b|\b\d+\b)/g);
-
-    return (
-      <div key={lineIdx} className="leading-relaxed">
-        {parts.map((part, pIdx) => {
-          if (!part) return null;
-
-          // Strings in emerald
-          if (part.startsWith("'") || part.startsWith('"')) {
-            return (
-              <span key={pIdx} className="text-emerald-400">
-                {part}
-              </span>
-            );
-          }
-
-          // SQL & TS Keywords in purple
-          if (
-            /^(SELECT|FROM|WHERE|AND|FOR UPDATE SKIP LOCKED|WITH|UPDATE|SET|RETURNING|ORDER BY|LIMIT|NOW|const|await|new|async|return|export|import|from|function)$/.test(
-              part
-            )
-          ) {
-            return (
-              <span key={pIdx} className="text-purple-400 font-semibold">
-                {part}
-              </span>
-            );
-          }
-
-          // Numbers in amber
-          if (/^\d+$/.test(part)) {
-            return (
-              <span key={pIdx} className="text-amber-400">
-                {part}
-              </span>
-            );
-          }
-
-          // Function names in sky
-          if (
-            /^(Worker|add|executeWithTimeout|dbMarkJobProcessing|dbMarkJobCompleted|dbMarkJobFailed|handler)$/.test(
-              part
-            )
-          ) {
-            return (
-              <span key={pIdx} className="text-sky-400">
-                {part}
-              </span>
-            );
-          }
-
-          return <span key={pIdx} className="text-zinc-300">{part}</span>;
-        })}
-      </div>
-    );
-  });
 }
 
 export default async function BlogPostPage({
@@ -101,161 +28,154 @@ export default async function BlogPostPage({
   }
 
   return (
-    <div className="relative min-h-screen bg-[#09090b] text-zinc-100 overflow-x-hidden font-sans selection:bg-zinc-800 selection:text-white">
-      {/* ── Fixed Clean Navbar ──────────────────────────────────────────────── */}
+    <div className="min-h-screen flex flex-col bg-[#fffbf2] text-[#1a1a1a]">
       <Navbar />
 
-      {/* ── Main Article Layout (Less top padding: pt-20 sm:pt-24) ──────────── */}
-      <main className="relative z-10 max-w-3xl mx-auto pt-20 sm:pt-24 pb-16 px-4 sm:px-6 space-y-7">
-        
-        {/* Back Link */}
+      <main className="flex-1 max-w-[820px] w-full mx-auto px-5 sm:px-8 pt-12 pb-20 space-y-8">
         <div>
           <Link
             href="/blogs"
-            className="inline-flex items-center gap-1.5 text-xs font-mono text-zinc-400 hover:text-zinc-100 transition"
+            className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#625f58] hover:text-[#1a1a1a] transition"
           >
             <span>←</span>
-            <span>Back to all articles</span>
+            <span>All engineering articles</span>
           </Link>
         </div>
 
-        {/* Metadata Pill Bar */}
-        <div className="flex items-center gap-2.5 text-xs font-mono">
-          <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider bg-zinc-900 text-zinc-300 border border-zinc-700">
-            {blog.category}
-          </span>
-          <span className="text-zinc-600">·</span>
-          <span className="text-zinc-400 text-[11px]">{blog.date}</span>
-          <span className="text-zinc-600">·</span>
-          <span className="text-zinc-400 text-[11px]">{blog.readTime}</span>
-        </div>
-
-        {/* Article Headline */}
-        <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-zinc-100 leading-tight">
-          {blog.title}
-        </h1>
-
-        {/* Author Byline (Real data, NO role under name) */}
-        <div className="flex items-center gap-3 pt-1 border-b border-zinc-800/80 pb-5">
-          <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center font-bold text-xs text-zinc-200">
-            S
+        <header className="space-y-4 border-b border-[#dcd6ca] pb-7">
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#625f58]">
+            <span className="px-2.5 py-0.5 rounded bg-[#ffead9] border border-[#ebc4a9] text-[#8d361a] font-sans font-extrabold">
+              {blog.category}
+            </span>
+            <span>·</span>
+            <span>{blog.date}</span>
+            <span>·</span>
+            <span>{blog.readTime}</span>
           </div>
-          <div className="text-xs">
-            <div className="font-bold text-zinc-200">Shobhit Sharma</div>
-            <div className="text-[11px] text-zinc-400 font-mono">
-              Published on {blog.date} · {blog.readTime}
-            </div>
-          </div>
-        </div>
 
-        {/* Highlighted Lead Box */}
-        <div className="p-4 sm:p-5 rounded-lg border-l-2 border-zinc-500 bg-zinc-900/60 border-r border-t border-b border-zinc-800/80">
-          <p className="text-xs sm:text-sm text-zinc-300 font-light leading-relaxed">
-            {blog.content.overview}
+          <h1 className="font-display text-3xl sm:text-4xl lg:text-[2.65rem] font-bold leading-tight text-[#1a1a1a]">
+            {blog.title}
+          </h1>
+
+          <p className="text-base sm:text-lg text-[#5d5b54] leading-relaxed">
+            {blog.subtitle}
           </p>
+
+          <div className="flex items-center gap-3 pt-2">
+            <div className="w-9 h-9 rounded-full bg-[#f4dfc4] border border-[#dac3a5] grid place-items-center font-display font-bold text-sm text-[#845d33]">
+              S
+            </div>
+            <div className="text-xs">
+              <div className="font-extrabold text-[#1a1a1a]">Shobhit Sharma</div>
+              <div className="text-[#776f62]">RelayX Engineering Notes</div>
+            </div>
+          </div>
+        </header>
+
+        {/* Overview Callout */}
+        <div className="p-5 sm:p-6 rounded-xl bg-[#fff3d5]/60 border border-[#e8d49e] text-[#1a1a1a] text-sm sm:text-base leading-[1.75]">
+          {blog.content.overview}
         </div>
 
-        {/* Architecture Flow Diagram */}
+        {/* Clean Dark Schematic Box */}
         {blog.content.diagram && (
-          <div className="rounded-xl border border-zinc-800 bg-[#0d0e12] overflow-hidden shadow-xl">
-            <div className="px-4 py-2 border-b border-zinc-800 bg-zinc-950 flex items-center justify-between text-xs font-mono text-zinc-400">
-              <span className="text-[11px] font-bold text-zinc-300">Architecture Flow Schematic</span>
-              <span className="text-[10px] text-zinc-500 font-mono">ASCII SCHEMATIC</span>
+          <div className="bg-[#222620] text-[#e6e5de] border-2 border-[#1a1a1a] rounded-2xl overflow-hidden shadow-[5px_5px_0_#e4d6ba]">
+            <div className="bg-[#2b2f28] px-4 py-2.5 flex items-center justify-between text-xs font-mono text-[#9da394]">
+              <span className="text-[#c6ad82] tracking-widest">● ● ●</span>
+              <span>Architecture Diagram</span>
             </div>
-            <pre className="p-4 sm:p-5 text-[10px] sm:text-xs font-mono text-emerald-400 overflow-x-auto leading-relaxed">
+            <pre className="p-5 text-xs font-mono text-[#b3de97] overflow-x-auto leading-relaxed">
               <code>{blog.content.diagram.trim()}</code>
             </pre>
           </div>
         )}
 
-        {/* Deep Dive Content Sections */}
-        <div className="space-y-8 pt-2">
+        {/* Sections */}
+        <div className="space-y-9 pt-2">
           {blog.content.sections.map((section) => (
-            <section key={section.heading} className="space-y-3">
-              <h2 className="text-lg sm:text-xl font-bold text-zinc-100 tracking-tight">
+            <section key={section.heading} className="space-y-3.5">
+              <h2 className="font-display text-2xl font-bold text-[#1a1a1a]">
                 {section.heading}
               </h2>
 
-              <div className="space-y-3 text-xs sm:text-sm text-zinc-300 font-light leading-relaxed">
-                {section.body.map((p, pIdx) => (
-                  <p key={pIdx}>{p}</p>
+              <div className="space-y-3.5 text-sm sm:text-base text-[#3b3934] leading-[1.8]">
+                {section.body.map((p, idx) => (
+                  <p key={idx}>{p}</p>
                 ))}
               </div>
 
-              {/* Colorful & Highly Readable Code Snippet Box */}
               {section.codeSnippet && (
-                <div className="rounded-lg border border-zinc-800 bg-[#0c0d10] overflow-hidden my-3 shadow-md">
-                  {section.codeSnippet.caption && (
-                    <div className="px-3.5 py-1.5 border-b border-zinc-800/80 bg-zinc-950 flex items-center justify-between text-[11px] font-mono text-zinc-400">
-                      <span>{section.codeSnippet.caption}</span>
-                      <span className="text-[10px] uppercase text-zinc-500">
-                        {section.codeSnippet.language}
-                      </span>
-                    </div>
-                  )}
-                  <div className="p-4 text-xs font-mono overflow-x-auto">
-                    {formatSyntaxHighlight(section.codeSnippet.code)}
+                <div className="bg-[#222620] text-[#e6e5de] border-2 border-[#1a1a1a] rounded-xl overflow-hidden my-4 shadow-[4px_4px_0_#e4d6ba]">
+                  <div className="bg-[#2b2f28] px-4 py-2.5 flex items-center justify-between text-xs font-mono text-[#9da394]">
+                    <span>{section.codeSnippet.caption || "Code example"}</span>
+                    <span className="uppercase">{section.codeSnippet.language}</span>
                   </div>
+                  <pre className="p-4 sm:p-5 text-xs sm:text-[13px] font-mono overflow-x-auto leading-[1.75] text-[#e6e5de]">
+                    <code>{section.codeSnippet.code}</code>
+                  </pre>
                 </div>
               )}
             </section>
           ))}
         </div>
 
-        {/* Pros & Cons Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3">
-          <div className="p-4 rounded-xl border border-zinc-800 bg-zinc-900/40 space-y-2">
-            <h3 className="text-xs font-bold font-mono text-emerald-400 uppercase tracking-wider">
-              ✔ Architectural Strengths
+        {/* Strengths & Trade-offs */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4">
+          <div className="p-6 rounded-2xl bg-[#edf5e9] border border-[#bbd1af] space-y-3">
+            <h3 className="font-display text-base font-bold text-[#245a2a]">
+              ✓ What works well
             </h3>
-            <ul className="text-xs text-zinc-300 space-y-1.5 list-disc pl-4 font-light">
-              {blog.content.pros.map((pro, pIdx) => (
-                <li key={pIdx}>{pro}</li>
+            <ul className="text-sm text-[#2f4b32] space-y-2 list-disc pl-5 leading-relaxed">
+              {blog.content.pros.map((pro, idx) => (
+                <li key={idx}>{pro}</li>
               ))}
             </ul>
           </div>
 
-          <div className="p-4 rounded-xl border border-zinc-800 bg-zinc-900/40 space-y-2">
-            <h3 className="text-xs font-bold font-mono text-amber-400 uppercase tracking-wider">
-              ⚠ Production Trade-offs
+          <div className="p-6 rounded-2xl bg-[#fff4dc] border border-[#e8d49e] space-y-3">
+            <h3 className="font-display text-base font-bold text-[#7a530b]">
+              ! Trade-offs to keep in mind
             </h3>
-            <ul className="text-xs text-zinc-300 space-y-1.5 list-disc pl-4 font-light">
-              {blog.content.cons.map((con, cIdx) => (
-                <li key={cIdx}>{con}</li>
+            <ul className="text-sm text-[#5c4212] space-y-2 list-disc pl-5 leading-relaxed">
+              {blog.content.cons.map((con, idx) => (
+                <li key={idx}>{con}</li>
               ))}
             </ul>
           </div>
         </div>
 
-        {/* Conclusion Box */}
-        <div className="p-5 rounded-xl border border-zinc-800 bg-zinc-900/50 space-y-2">
-          <h3 className="text-xs font-bold font-mono text-zinc-200 uppercase tracking-wider">
-            Key Architectural Takeaway
+        {/* Key Takeaway */}
+        <div className="p-6 rounded-2xl bg-[#fffdf7] border-[1.5px] border-[#1a1a1a] shadow-[4px_4px_0_#e5ddca] space-y-2">
+          <h3 className="font-display text-lg font-bold text-[#1a1a1a]">
+            Key Takeaway
           </h3>
-          <p className="text-xs sm:text-sm text-zinc-300 font-light leading-relaxed">
+          <p className="text-sm sm:text-base text-[#4a4a4a] leading-relaxed">
             {blog.content.conclusion}
           </p>
         </div>
 
-        {/* Footer Navigation Back to Blogs */}
-        <div className="pt-6 border-t border-zinc-800 flex items-center justify-between text-xs font-mono">
+        {/* Bottom Navigation */}
+        <div className="pt-6 border-t border-[#dcd6ca] flex flex-wrap items-center justify-between gap-4">
           <Link
             href="/blogs"
-            className="text-zinc-400 hover:text-white transition flex items-center gap-1.5"
+            className="text-sm font-extrabold text-[#625f58] hover:text-[#1a1a1a]"
           >
-            <span>←</span>
-            <span>Back to all articles</span>
+            ← Back to all articles
           </Link>
 
-          <Link
-            href="/dashboard"
-            className="px-3.5 py-1.5 rounded-md bg-zinc-100 text-zinc-950 font-bold hover:bg-white transition"
-          >
-            Open Dashboard →
+          <Link href="/dashboard" className="btn-primary !min-h-[42px] !px-4">
+            <span>Open Console</span>
+            <span>↗</span>
           </Link>
         </div>
-
       </main>
+
+      <footer className="bg-[#f8f2e7] border-t border-[#d9d0bf]">
+        <div className="max-w-[820px] mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#756d60]">
+          <RelayXLogo compact />
+          <span>© 2026 RelayX Engineering Notes</span>
+        </div>
+      </footer>
     </div>
   );
 }

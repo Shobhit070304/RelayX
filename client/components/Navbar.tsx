@@ -1,70 +1,95 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { usePathname } from "next/navigation";
 
+export function RelayXLogo({ compact = false }: { compact?: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-2 font-display font-extrabold tracking-tight text-[#1a1a1a]">
+      <svg
+        viewBox="0 0 40 40"
+        fill="none"
+        aria-hidden="true"
+        className={compact ? "w-7 h-7" : "w-8 h-8"}
+      >
+        <rect
+          x="3"
+          y="3"
+          width="34"
+          height="34"
+          rx="10"
+          fill="#FF6B35"
+          stroke="#1A1A1A"
+          strokeWidth="2.5"
+        />
+        <path
+          d="M12 20h10m0 0-4-4m4 4-4 4"
+          stroke="#1A1A1A"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="28" cy="20" r="3" fill="#FFFBF2" stroke="#1A1A1A" strokeWidth="2.2" />
+      </svg>
+      <span className={compact ? "text-xl" : "text-2xl"} style={{ letterSpacing: "-0.04em" }}>
+        relayx<span className="text-[#ff6b35]">.</span>
+      </span>
+    </span>
+  );
+}
+
 export default function Navbar() {
-  const [isScrolled, setIsScrolled] = useState<boolean>(false);
   const pathname = usePathname();
 
-  useEffect(() => {
-    const handleScroll = () => {
-      setIsScrolled(window.scrollY > 20);
-    };
-
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    handleScroll();
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
-
   return (
-    <header
-      className={`fixed top-0 left-0 right-0 z-50 w-full transition-all duration-200 px-4 sm:px-8 py-3.5 ${
-        isScrolled
-          ? "bg-zinc-950/90 backdrop-blur-md border-b border-zinc-800/80 shadow-lg shadow-black/40"
-          : "bg-transparent border-b border-zinc-800/40"
-      }`}
-    >
-      <div className="max-w-6xl mx-auto flex items-center justify-between">
-        {/* Left: Brand Monogram + Title */}
-        <Link href="/" className="flex items-center gap-2.5 group">
-          <div className="relative flex items-center justify-center w-7 h-7 rounded-lg transition-transform group-hover:scale-105">
-            <Image
-              src="/logo.svg"
-              alt="RelayX Logo"
-              width={26}
-              height={26}
-              className="h-6.5 w-6.5 object-contain"
-            />
-          </div>
-          <span className="text-base font-bold tracking-tight text-zinc-100 group-hover:text-white transition">
-            RelayX
-          </span>
+    <header className="sticky top-0 z-40 w-full bg-[#fffbf2]/95 backdrop-blur-sm border-b border-[#dcd6ca]">
+      <div className="max-w-[1240px] mx-auto px-5 sm:px-10 h-20 flex items-center justify-between gap-6">
+        <Link href="/" aria-label="RelayX home" className="hover:opacity-90 transition">
+          <RelayXLogo />
         </Link>
 
-        {/* Right: Only Dashboard & Blogs */}
-        <div className="flex items-center gap-2 sm:gap-4 text-xs font-mono">
+        <nav aria-label="Main navigation" className="hidden md:flex items-center gap-8 text-sm font-bold text-[#1a1a1a]">
+          <Link
+            href="/#how-it-works"
+            className="hover:text-[#b73c14] transition-colors"
+          >
+            How it works
+          </Link>
+          <Link
+            href="/#api"
+            className="hover:text-[#b73c14] transition-colors"
+          >
+            API
+          </Link>
+          <Link
+            href="/blogs"
+            className={`hover:text-[#b73c14] transition-colors ${
+              pathname.startsWith("/blogs") ? "text-[#b73c14]" : ""
+            }`}
+          >
+            Engineering Blogs
+          </Link>
           <Link
             href="/dashboard"
-            className={`px-3 py-1.5 rounded-md transition-all ${
-              pathname === "/dashboard"
-                ? "bg-zinc-800 text-zinc-100 font-semibold border border-zinc-700"
-                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 border border-transparent"
+            className={`hover:text-[#b73c14] transition-colors ${
+              pathname === "/dashboard" ? "text-[#b73c14]" : ""
             }`}
           >
             Dashboard
           </Link>
+        </nav>
+
+        <div className="flex items-center gap-3">
           <Link
             href="/blogs"
-            className={`px-3 py-1.5 rounded-md transition-all ${
-              pathname.startsWith("/blogs")
-                ? "bg-zinc-800 text-zinc-100 font-semibold border border-zinc-700"
-                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 border border-transparent"
-            }`}
+            className="md:hidden text-sm font-bold text-[#1a1a1a] px-2 py-1 hover:text-[#b73c14]"
           >
             Blogs
+          </Link>
+          <Link href="/dashboard" className="btn-primary !min-h-[40px] !px-4 !py-2 !text-xs sm:!text-sm">
+            <span>Open Console</span>
+            <span>↗</span>
           </Link>
         </div>
       </div>

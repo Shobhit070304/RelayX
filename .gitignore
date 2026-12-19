@@ -1,5 +1,5 @@
 # ==========================================
-# Common Gitignore for RelayX Engine & Client
+# Gitignore for RelayX Engine & Client
 # ==========================================
 
 # 1. Dependencies
@@ -14,9 +14,11 @@ server/node_modules/
 !.yarn/releases
 !.yarn/versions
 
-# 2. Build & Next.js Output
+# 2. Build, Test & Next.js Output
 dist/
 server/dist/
+dist-test/
+server/dist-test/
 build/
 .next/
 client/.next/
@@ -54,7 +56,7 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# 6. OS & IDE Metadata
+# 5. OS & IDE Metadata
 .DS_Store
 Thumbs.db
 *.pem
